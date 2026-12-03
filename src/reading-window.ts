@@ -90,7 +90,7 @@ function touch() {
 // The text the volume keys move: the PDF or note in the topmost dialog, else on the page.
 export function pageVolume(direction: number) {
   const dialog = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1);
-  const area = (dialog ?? document).querySelector<HTMLElement>('.pdf-scroll, .note-scroll');
+  const area = (dialog ?? document).querySelector<HTMLElement>('.pdf-scroll, .epub-scroll, .note-scroll');
   if (!area) return;
   area.scrollBy({ top: direction * Math.max(80, area.clientHeight - 48), behavior: 'smooth' });
 }

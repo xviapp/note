@@ -314,10 +314,14 @@ export const BOOK_ROLE_PRESETS = [
   },
 ] as const;
 export const BOOK_PAGE_IMAGE_LIMIT = 5 * 1_048_576;
+export const EPUB_MIME = 'application/epub+zip';
+export const isBookSourceMime = (mime: string) => mime === 'application/pdf' || mime === EPUB_MIME;
+
 export interface BookInfo {
   id: string;
   title: string;
   cover_blob_id: string | null;
+  source: FileInfo | null;
   author: string;
   status: BookStatus;
   page_count: number;

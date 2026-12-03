@@ -20,6 +20,7 @@ export interface TypeContext {
   assistantOpen: boolean;
   // Open 青藜 using the current window mode.
   openAssistant: () => void;
+  openBookReader: () => void;
   onOpen: (node: NoteNode) => void;
   onNavigate: (id: string, project?: ProjectContext) => void;
   projectContext?: ProjectContext;

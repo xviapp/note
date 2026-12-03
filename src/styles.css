@@ -2504,6 +2504,24 @@ button.node-list-toggle:focus-visible {
   width: 100%;
   min-width: 0;
 }
+.book-source-field input {
+  width: 100%;
+  min-width: 0;
+}
+.book-source-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.book-source-selection span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.book-source-selection button {
+  flex: none;
+}
 .book-cover-empty {
   display: flex;
   flex-direction: column;

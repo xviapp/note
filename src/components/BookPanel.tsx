@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
-import { BookText, Camera, Images, PenLine, Settings2, X } from 'lucide-react';
+import { BookOpen, BookText, Camera, Images, PenLine, Settings2, X } from 'lucide-react';
 import { api, fileUrl, upload } from '../api';
 import { addBookPage, pagePhoto } from '../books';
 import {
   BOOK_STATUS_LABELS,
+  EPUB_MIME,
   type BookInfo,
   type BookStatus,
   type NoteDetail,
@@ -23,6 +24,7 @@ export function BookCard({
   book,
   offline,
   onEdit,
+  onRead,
   onChanged,
   onOpen,
   onError,
@@ -30,6 +32,7 @@ export function BookCard({
   book: BookInfo;
   offline: boolean;
   onEdit: () => void;
+  onRead: () => void;
   onChanged: () => void;
   onOpen: (node: NoteNode) => void;
   onError: (error: unknown) => void;
@@ -108,8 +111,14 @@ export function BookCard({
       </div>
       </div>
       <div className="book-actions">
+        {book.source && (
+          <button className="button compact primary" onClick={onRead}>
+            <BookOpen size={16} />
+            阅读{book.source.mime === EPUB_MIME ? ' EPUB' : ' PDF'}
+          </button>
+        )}
         <button
-          className="button compact primary"
+          className={`button compact${book.source ? '' : ' primary'}`}
           disabled={offline || !!progress}
           onClick={() => (touch ? camera : input).current?.click()}
         >
@@ -407,6 +416,10 @@ export function BookForm({
   const [title, setTitle] = useState(current.title);
   const [coverId, setCoverId] = useState(current.cover_blob_id);
   const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [sourceId, setSourceId] = useState(current.source?.id ?? null);
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const uploadedSource = useRef<{ file: File; id: string } | null>(null);
+  const sourceName = sourceFile?.name ?? (sourceId ? current.source?.name : '');
   const [preview, setPreview] = useState('');
   const uploadedCover = useRef<{ file: File; id: string } | null>(null);
   useEffect(() => {
@@ -446,10 +459,19 @@ export function BookForm({
         }
         savedCover = uploadedCover.current.id;
       }
+      let savedSource = sourceId;
+      if (sourceFile) {
+        if (uploadedSource.current?.file !== sourceFile) {
+          const file = await upload(sourceFile, note.id);
+          uploadedSource.current = { file: sourceFile, id: file.id };
+        }
+        savedSource = uploadedSource.current.id;
+      }
       return api(`/api/nodes/${note.id}/book`, 'PUT', {
         title,
         revision: note.revision,
         coverId: savedCover,
+        ...(savedSource !== (current.source?.id ?? null) ? { sourceId: savedSource } : {}),
         author,
         status,
         pageCount: Number(pageCount) || 0,
@@ -481,6 +503,30 @@ export function BookForm({
               {(coverId || coverFile) && <button type="button" className="text-button" disabled={busy} onClick={() => { setCoverId(null); setCoverFile(null); uploadedCover.current = null; }}>移除封面</button>}
             </div>
           </div>
+        </div>
+        <div className="form-stack book-source-field">
+          <label>
+            电子书文件
+            <input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" disabled={busy}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) {
+                  setSourceFile(file);
+                  setError('');
+                }
+              }} />
+          </label>
+          {sourceName && (
+            <div className="book-source-selection">
+              <span title={sourceName}>{sourceName}</span>
+              <button type="button" className="text-button" disabled={busy} onClick={() => {
+                setSourceId(null);
+                setSourceFile(null);
+                uploadedSource.current = null;
+              }}>移除文件</button>
+            </div>
+          )}
         </div>
         <label>
           作者

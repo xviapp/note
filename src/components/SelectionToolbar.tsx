@@ -77,8 +77,8 @@ function readSelection(owner: string): SelectedText | null {
   if (!text) return null;
   const viewport = window.visualViewport;
   const scroll =
-    scope.closest<HTMLElement>('.note-scroll, .pdf-scroll, .assistant-messages') ||
-    start?.closest<HTMLElement>('.note-scroll, .pdf-scroll, .assistant-messages');
+    scope.closest<HTMLElement>('.note-scroll, .pdf-scroll, .epub-scroll, .assistant-messages') ||
+    start?.closest<HTMLElement>('.note-scroll, .pdf-scroll, .epub-scroll, .assistant-messages');
   const bounds = scroll?.getBoundingClientRect();
   const top = Math.max(viewport?.offsetTop ?? 0, bounds?.top ?? 0);
   const bottom = Math.min(
@@ -116,7 +116,7 @@ export function SelectionToolbar({
   clipSource?: { id: string; title: string } | null;
   onSelection: (text: string) => void;
   onQuote: (text: string) => string | undefined;
-  onTranslate: (launch: TranslationLaunch) => void;
+  onTranslate?: (launch: TranslationLaunch) => void;
   // Highlights the selection, opening a note for it when `withNote` is set.
   // Returns an error to show, or a promise of one while it saves.
   onAnnotate?: (
@@ -345,7 +345,7 @@ export function SelectionToolbar({
             <QingliIcon size={19} />
             问青藜
           </button>
-          <button
+          {onTranslate && <button
             type="button"
             onClick={() => {
               if (selected.text.length > TRANSLATION_LIMIT) {
@@ -354,7 +354,7 @@ export function SelectionToolbar({
                 );
                 return;
               }
-              callbacks.current.onTranslate({
+              callbacks.current.onTranslate?.({
                 source: selected.text,
                 location: captureSourceLocation(selected.range),
                 host: selected.host,
@@ -370,7 +370,7 @@ export function SelectionToolbar({
           >
             <Languages size={16} />
             翻译
-          </button>
+          </button>}
           {onAnnotate && (
             <button type="button" onClick={() => void annotate(false)}>
               <Highlighter size={16} />

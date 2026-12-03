@@ -42,6 +42,7 @@ import { requestFind, requestPage } from '../find-request';
 
 export interface AssistantHandle {
   addQuote: (text: string) => string | undefined;
+  addImage: (image: string) => string | undefined;
 }
 
 interface Props {
@@ -133,14 +134,23 @@ export function AssistantPanel(props: Props) {
       && props.readingRoot.current?.contains(range.startContainer)
       && props.readingRoot.current.contains(range.endContainer);
     const page = Number(element?.closest<HTMLElement>('.pdf-page')?.dataset.page);
-    const error = conversation.addQuote(text, inOriginal && currentFile
-      ? { nodeId: currentFile.id, title: currentFile.title.slice(0, 200), ...(page > 0 ? { page } : {}) } : null);
+    const error = conversation.addQuote(text, inOriginal && currentFile && currentFile.kind !== 'folder'
+      ? { nodeId: currentFile.id, title: currentFile.title.slice(0, 200), ...(page > 0 && currentFile.kind === 'pdf' ? { page } : {}) } : null);
     if (error) return error;
     // On phones the keyboard would cover the sheet; a tap on the field starts typing.
     if (!matchMedia('(pointer: coarse)').matches)
       requestAnimationFrame(() => promptInput.current?.focus({ preventScroll: true }));
   };
-  useImperativeHandle(props.actionsRef, () => ({ addQuote }));
+  useImperativeHandle(props.actionsRef, () => ({
+    addQuote,
+    addImage: (value) => {
+      if (sending || remoteBusy) return '正在回复，请结束后再加入截图。';
+      setError('');
+      setImage(value);
+      if (!matchMedia('(pointer: coarse)').matches)
+        requestAnimationFrame(() => promptInput.current?.focus({ preventScroll: true }));
+    },
+  }));
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -157,9 +167,10 @@ export function AssistantPanel(props: Props) {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       );
       const root = props.readingRoot.current?.querySelector<HTMLElement>(
-        '.pdf-scroll, .note-scroll',
+        '.pdf-scroll, .epub-scroll, .note-scroll',
       );
-      if (!root) throw new Error('阅读区尚未加载，请稍后截图。');
+      if (!root || root.getAttribute('aria-busy') === 'true' || root.dataset.readerError)
+        throw new Error('阅读区尚未加载，请稍后截图。');
       const result = await captureReading(root);
       if (mounted.current) setCanvas(result);
     } catch (e) {

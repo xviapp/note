@@ -48,14 +48,14 @@ async function ok<T = Record<string, unknown>>(
   expect(response.ok, await response.clone().text()).toBe(true);
   return response.json() as Promise<T>;
 }
-async function photo(): Promise<FileInfo> {
+async function uploadFile(name: string, bytes: Uint8Array<ArrayBuffer>): Promise<FileInfo> {
   const context = createExecutionContext();
   contexts.push(context);
   const response = await worker.fetch(
-    new Request(`https://notes.test/api/files?name=page.jpg&size=${jpeg.length}`, {
+    new Request(`https://notes.test/api/files?name=${name}&size=${bytes.length}`, {
       method: 'POST',
       headers: { origin: 'https://notes.test', cookie },
-      body: jpeg,
+      body: bytes,
     }),
     bindings,
     context,
@@ -63,6 +63,7 @@ async function photo(): Promise<FileInfo> {
   expect(response.status, await response.clone().text()).toBe(201);
   return response.json() as Promise<FileInfo>;
 }
+const photo = () => uploadFile('page.jpg', jpeg);
 function provider(content: string) {
   return new Response(
     `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
@@ -262,12 +263,29 @@ describe('books', () => {
   it('keeps book details in backups', async () => {
     const book = await newBook();
     const cover = await photo();
-    await ok(`/api/nodes/${book.id}/book`, 'PUT', { coverId: cover.id });
+    const pdf = await uploadFile('book.pdf', new TextEncoder().encode('%PDF-1.4'));
+    const path = `/api/nodes/${book.id}/book`;
+    expect((await request(path, 'PUT', { sourceId: cover.id })).status).toBe(400);
+    expect((await request(path, 'PUT', { sourceId: 'missing' })).status).toBe(404);
+    await ok(path, 'PUT', { coverId: cover.id, sourceId: pdf.id });
+    expect(await ok<NoteDetail>(`/api/nodes/${book.id}`)).toMatchObject({
+      book: { source: { id: pdf.id, name: 'book.pdf', mime: 'application/pdf' } },
+    });
+    expect(await discardFile(bindings, pdf.id)).toBe(false);
+    expect((await storageInfo(bindings)).currentBytes).toBe(cover.size + pdf.size);
     const exported = await ok<{ id: string; archive: LibraryBackup }>('/api/backups', 'POST');
     expect(exported.archive.tables.books).toEqual([
       expect.objectContaining({ node_id: book.id, author: '赫拉利', page_count: 400, cover_blob_id: cover.id }),
     ]);
-    expect(exported.archive.files.map((file) => file.id)).toContain(cover.id);
+    expect(exported.archive.files.map((file) => file.id)).toEqual(expect.arrayContaining([cover.id, pdf.id]));
+    expect(validateBackup(exported.archive).tables.books[0].source_blob_id).toBe(pdf.id);
+    const withoutSource = structuredClone(exported.archive);
+    delete withoutSource.tables.books[0].source_blob_id;
+    expect(validateBackup(withoutSource).tables.books[0].source_blob_id).toBeNull();
+    const invalidSource = structuredClone(exported.archive);
+    invalidSource.tables.books[0].source_blob_id = cover.id;
+    expect(() => validateBackup(invalidSource)).toThrow('电子书文件格式不正确');
+    expect(await ok<BookInfo>(path, 'PUT', { sourceId: null })).toMatchObject({ source: null });
     expect(validateBackup(exported.archive).tables.books[0].cover_blob_id).toBe(cover.id);
     const withoutCover = structuredClone(exported.archive);
     delete withoutCover.tables.books[0].cover_blob_id;

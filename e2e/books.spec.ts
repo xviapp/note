@@ -1,4 +1,6 @@
 import { expect, test, type Page } from './fixtures';
+import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
+import { pdfFixture } from './pdf-fixtures';
 import { chooseNodeType } from './note-actions';
 import { preparePassword } from '../shared/password';
 import type { NoteDetail, NoteNode } from '../shared/types';
@@ -194,3 +196,147 @@ test('a photographed page is read, discussed in 青藜 and summarized into readi
   await expect(page.locator('.read-content')).toContainText('第 12 页');
   await expect(page.locator('.read-content')).toContainText('多数人的生活并没有变好。');
 });
+
+async function epubFixture() {
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  await zip.add('mimetype', new TextReader('application/epub+zip'), {
+    level: 0, extendedTimestamp: false, zip64: false, dataDescriptor: false,
+  });
+  await zip.add('META-INF/container.xml', new TextReader(
+    '<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>',
+  ));
+  await zip.add('OPS/book.opf', new TextReader(`<package><manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="first" href="one.xhtml" media-type="application/xhtml+xml"/>
+    <item id="second" href="two.xhtml" media-type="application/xhtml+xml"/>
+    </manifest><spine><itemref idref="first"/><itemref idref="second"/></spine></package>`));
+  await zip.add('OPS/nav.xhtml', new TextReader(
+    '<nav epub:type="toc"><a href="one.xhtml">第一章</a><a href="two.xhtml">第二章</a></nav>',
+  ));
+  await zip.add('OPS/one.xhtml', new TextReader(`<html><body><h1>第一章</h1>
+    <p>这是选中后要问青藜的电子书正文。</p>
+    <img src="../cover.png" alt="书中插图">
+    <img src="https://example.invalid/external.png" alt="">
+    <a href="two.xhtml#story">继续阅读</a>
+    </body></html>`));
+  await zip.add('OPS/two.xhtml', new TextReader('<h1 id="story">第二章</h1><p>第二章的正文。</p>'));
+  await zip.add('cover.png', new Uint8ArrayReader(photo));
+  return Buffer.from(await zip.close());
+}
+
+for (const format of ['PDF', 'EPUB'] as const) {
+  test(`reads a book's ${format} and asks 青藜 about the visible area and selected text`, async ({ page, baseURL }, info) => {
+    await login(page, baseURL!);
+    const headers = { origin: new URL(baseURL!).origin };
+    const book: NoteNode = await (await page.request.post('/api/nodes', {
+      headers, data: { kind: 'folder', title: '电子书测试', book: {} },
+    })).json();
+    await page.goto(`/n/${book.id}`);
+    const card = page.getByRole('region', { name: '书籍资料' });
+    await card.getByRole('button', { name: '书籍资料', exact: true }).click();
+    const form = page.getByRole('dialog', { name: '书籍资料' });
+    await form.getByLabel('电子书文件').setInputFiles({
+      name: `sample.${format.toLowerCase()}`,
+      mimeType: format === 'PDF' ? 'application/pdf' : 'application/epub+zip',
+      buffer: format === 'PDF' ? pdfFixture() : await epubFixture(),
+    });
+    await form.getByRole('button', { name: '保存', exact: true }).click();
+    const open = card.getByRole('button', { name: `阅读 ${format}`, exact: true });
+    await open.click();
+    const reader = page.getByRole('dialog', { name: '电子书测试' });
+    const selected = format === 'PDF'
+      ? reader.locator('.pdf-page[data-page="1"] .pdf-text-layer').getByText('A quiet page - 1', { exact: true })
+      : reader.getByText('这是选中后要问青藜的电子书正文。', { exact: true });
+    await expect(selected).toBeVisible();
+    if (format === 'EPUB') {
+      await expect(reader.getByRole('img', { name: '书中插图' })).toHaveAttribute('src', /^blob:/);
+      await expect(reader.locator('img[src^="https:"]')).toHaveCount(0);
+      await expect(reader.getByLabel('EPUB 目录').locator('option')).toHaveText(['第一章', '第二章']);
+    }
+    const normalBounds = (await reader.boundingBox())!;
+    const maximize = reader.getByRole('button', { name: '最大化阅读窗口' });
+    if (info.project.name === 'desktop') {
+      expect(normalBounds.width).toBeLessThan(page.viewportSize()!.width);
+      await maximize.click();
+    } else {
+      await expect(maximize).toBeHidden();
+    }
+    const fullBounds = (await reader.boundingBox())!;
+    expect(fullBounds.width).toBe(page.viewportSize()!.width);
+    expect(fullBounds.height).toBe(page.viewportSize()!.height);
+
+    for (const theme of ['light', 'dark', 'starry']) {
+      await page.evaluate((value) => window.dispatchEvent(new StorageEvent('storage', {
+        key: 'note:theme', newValue: value,
+      })), theme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      if (format === 'PDF') {
+        await expect(reader.locator('.pdf-page[data-page="1"]')).toHaveAttribute('aria-busy', 'false');
+      }
+      await page.screenshot({ path: info.outputPath(`reader-${theme}.png`) });
+    }
+
+    const quoted = await selected.textContent();
+    await selected.evaluate((element) => {
+      const selection = getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await reader.getByRole('toolbar', { name: '选中文字操作' }).getByRole('button', { name: '问青藜' }).click();
+    const assistant = reader.locator('.assistant-panel');
+    await expect(assistant.locator('.context-quote-text')).toHaveText(quoted!);
+    await assistant.getByRole('button', { name: '关闭青藜' }).click();
+
+    await reader.getByRole('button', { name: '就当前屏幕问青藜' }).click();
+    const screenshot = assistant.getByAltText('待发送截图');
+    await expect(screenshot).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
+    const colorRange = await screenshot.evaluate(async (element) => {
+      const image = element as HTMLImageElement;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 100;
+      canvas.height = 100;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0, 100, 100);
+      const pixels = context.getImageData(5, 5, 90, 50).data;
+      let lowest = 255, highest = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        lowest = Math.min(lowest, pixels[i]);
+        highest = Math.max(highest, pixels[i]);
+      }
+      return highest - lowest;
+    });
+    expect(colorRange).toBeGreaterThan(35);
+    await assistant.getByRole('textbox', { name: '发给青藜的问题' }).fill('解释这段内容');
+    const send = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().endsWith(`/api/nodes/${book.id}/assistant`));
+    await assistant.getByRole('button', { name: '发送', exact: true }).click();
+    expect((await send).postDataJSON()).toMatchObject({
+      content: '解释这段内容',
+      quote: quoted,
+      image: expect.stringMatching(/^data:image\/jpeg;base64,/),
+    });
+    await expect(assistant.getByText('先回答：作者是说个体的生活变差了。')).toBeVisible();
+    await assistant.getByRole('button', { name: '关闭青藜' }).click();
+
+    if (format === 'PDF') {
+      await reader.getByRole('button', { name: '下一页' }).click();
+      await expect(reader.getByLabel('PDF 页码')).toHaveValue('2');
+    } else {
+      await reader.getByRole('link', { name: '继续阅读' }).click();
+      await expect(reader.getByRole('heading', { name: '第二章' })).toBeVisible();
+    }
+    if (info.project.name === 'desktop') {
+      await reader.getByRole('button', { name: '还原阅读窗口' }).click();
+      expect(await reader.boundingBox()).toEqual(normalBounds);
+      if (format === 'PDF') await expect(reader.getByLabel('PDF 页码')).toHaveValue('2');
+      else await expect(reader.getByRole('heading', { name: '第二章' })).toBeVisible();
+    }
+    await reader.getByRole('button', { name: '退出阅读' }).click();
+    await open.click();
+    if (format === 'PDF') await expect(reader.getByLabel('PDF 页码')).toHaveValue('2');
+    else await expect(reader.getByRole('heading', { name: '第二章' })).toBeVisible();
+  });
+}

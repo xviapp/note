@@ -520,18 +520,27 @@ describe('encrypted notes', () => {
     const ownerDetail = await ok<NoteDetail>(`/api/nodes/${owner.id}`);
     expect(ownerDetail.attachments.map((item) => item.id)).toEqual([file.id]);
   });
-  it('includes book covers in encryption plans and accepts covers sealed for the book', async () => {
+  it('includes covers and electronic editions in book encryption plans', async () => {
     const book = await ok<NoteNode>('/api/nodes', 'POST', { kind: 'folder', title: '加密书籍', book: {} });
     const other = await newKey();
     const cover = await uploadSealed(other.key, other.id, 'unused', 'image/jpeg');
-    // A cover belonging to another key cannot be attached to this book.
-    expect((await request(`/api/nodes/${book.id}/book`, 'PUT', { coverId: cover.id })).status).toBe(400);
+    const misplaced = await uploadSealed(other.key, other.id, 'another-edition', 'application/epub+zip');
+    const path = `/api/nodes/${book.id}/book`;
+    expect((await request(path, 'PUT', { coverId: cover.id })).status).toBe(400);
+    expect((await request(path, 'PUT', { sourceId: misplaced.id })).status).toBe(400);
     const key = await newKey();
     await ok(`/api/nodes/${book.id}/encryption`, 'PUT', { encryption: key.id });
     const correct = await uploadSealed(key.key, key.id, 'sealed-cover', 'image/jpeg');
-    await ok(`/api/nodes/${book.id}/book`, 'PUT', { coverId: correct.id });
+    const epub = await uploadSealed(key.key, key.id, 'this-edition', 'application/epub+zip');
+    await ok(path, 'PUT', { coverId: correct.id, sourceId: epub.id });
+    expect((await ok<NoteDetail>(`/api/nodes/${book.id}`)).book?.source).toMatchObject({
+      id: epub.id, mime: 'application/epub+zip', key_id: key.id,
+    });
     await ok(`/api/nodes/${book.id}/encryption`, 'PUT', { encryption: 'none' });
     const plan = await ok<EncryptionPlan>(`/api/nodes/${book.id}/encryption/plan`);
-    expect(plan.objects).toEqual([expect.objectContaining({ id: correct.id, kind: 'file', key_id: key.id, target: null })]);
+    expect(plan.objects).toHaveLength(2);
+    expect(plan.objects).toEqual(expect.arrayContaining([correct, epub].map((file) =>
+      expect.objectContaining({ id: file.id, kind: 'file', key_id: key.id, target: null }),
+    )));
   });
 });

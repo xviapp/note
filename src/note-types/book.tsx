@@ -30,6 +30,7 @@ export function useBookView(ctx: TypeContext): TypeView | null {
           book={note.book}
           offline={ctx.offline}
           onEdit={() => setEditing(true)}
+          onRead={ctx.openBookReader}
           onChanged={() => {
             ctx.onChanged();
             ctx.refresh();

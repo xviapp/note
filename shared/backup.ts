@@ -1,6 +1,6 @@
 import { GLOBAL_ASSISTANT_ID } from './assistant';
 import { FOLDER_ICON_MAX_BYTES, FOLDER_ICON_MIMES, isFolderEmoji } from './folder-icons';
-import { BOOK_PAGE_IMAGE_LIMIT, BOOK_ROLE_LIMIT } from './types';
+import { BOOK_PAGE_IMAGE_LIMIT, BOOK_ROLE_LIMIT, isBookSourceMime } from './types';
 import { KEY_ID } from './encryption';
 import { isJournalDate } from './journals';
 import { CLIP_CHARS, CLIP_SEALED_CHARS } from './clips';
@@ -68,6 +68,7 @@ export const backupColumns = {
   books: [
     'node_id',
     'cover_blob_id',
+    'source_blob_id',
     'author',
     'status',
     'page_count',
@@ -182,7 +183,7 @@ export function validateBackup(input: unknown): LibraryBackup {
       typeof file.name !== 'string' ||
       file.name.length > 200 ||
       typeof file.mime !== 'string' ||
-      !/^(text\/(plain|html)(; charset=utf-8)?|application\/(json(; charset=utf-8)?|pdf|octet-stream)|image\/(png|jpeg|gif|webp|avif|svg\+xml))$/.test(
+      !/^(text\/(plain|html)(; charset=utf-8)?|application\/(json(; charset=utf-8)?|pdf|epub\+zip|octet-stream)|image\/(png|jpeg|gif|webp|avif|svg\+xml))$/.test(
         file.mime,
       ) ||
       !Number.isSafeInteger(file.size) ||
@@ -221,6 +222,7 @@ export function validateBackup(input: unknown): LibraryBackup {
       if (table === 'annotations' && row.search_text === undefined) row.search_text = '';
       if (table === 'books' && row.note_id === undefined) row.note_id = null;
       if (table === 'books' && row.cover_blob_id === undefined) row.cover_blob_id = null;
+      if (table === 'books' && row.source_blob_id === undefined) row.source_blob_id = null;
       if (table === 'clips' && row.archived === undefined) row.archived = 0;
       if (table === 'clips' && row.blob_id === undefined) row.blob_id = null;
       // Older v1 archives predate custom icons, or keep folder icons in the
@@ -384,6 +386,9 @@ export function validateBackup(input: unknown): LibraryBackup {
       if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(cover.mime) || cover.size > BOOK_PAGE_IMAGE_LIMIT)
         invalid('书籍封面不正确。');
     }
+    hasFile(row.source_blob_id, true);
+    if (row.source_blob_id !== null && !isBookSourceMime(files.get(String(row.source_blob_id))!.mime))
+      invalid('电子书文件格式不正确。');
     if (row.note_id !== null && !nodes.has(row.note_id)) invalid('书籍笔记缺失。');
   }
   for (const row of data.tables.book_pages) {

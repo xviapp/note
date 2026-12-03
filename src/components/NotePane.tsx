@@ -63,6 +63,7 @@ import { hasDraft, sectionDraftId } from '../note-drafts';
 const Editor = lazy(() => import('./Editor'));
 const SplitView = lazy(() => import('./SplitView'));
 const PdfView = lazy(() => import('./PdfView'));
+const BookReader = lazy(() => import('./BookReader'));
 const ImageViewer = lazy(() => import('./ImageViewer'));
 
 interface Props {
@@ -112,6 +113,8 @@ export default function NotePane(props: Props) {
     [linkOpen, setLinkOpen] = useState(false);
   const question = useQuestion();
   const readingRoot = useRef<HTMLDivElement>(null);
+  const bookReadingRoot = useRef<HTMLDivElement>(null);
+  const [openBook, setOpenBook] = useState<string | null>(null);
   const sourcePaneRef = useRef<HTMLDivElement>(null);
   const [compactEdit, setCompactEdit] = useState(() => window.matchMedia('(max-width: 760px)').matches);
   const [headingScrolled, setHeadingScrolled] = useState(false);
@@ -457,6 +460,13 @@ export default function NotePane(props: Props) {
     ? { id: note.project_id, category: note.project_category } : undefined);
   const displayNote = note && projectContext && note.kind === 'markdown'
     ? { ...note, project_category: projectContext.category } : note;
+  const bookSource = displayNote?.book?.id === displayNote?.id ? displayNote?.book?.source : null;
+  const bookReading = !!bookSource && openBook === displayNote?.id;
+  const closeBook = () => {
+    setAssistantOpen(false);
+    setSelection('');
+    setOpenBook(null);
+  };
   const typeView = useTypeView(
     {
       note: displayNote,
@@ -473,6 +483,10 @@ export default function NotePane(props: Props) {
       setAppending,
       appending,
       assistantOpen,
+      openBookReader: () => {
+        setSelection('');
+        setOpenBook(id);
+      },
       openAssistant: () => {
         setTranslation(null);
         setPdf(null);
@@ -663,7 +677,7 @@ export default function NotePane(props: Props) {
         />
       )}
       <div
-        className={`reading-with-assistant${assistantOpen && !editing && !props.globalAssistantOpen && assistantMode === 'docked' ? ' assistant-docked' : ''}`}
+        className={`reading-with-assistant${assistantOpen && !editing && !props.globalAssistantOpen && assistantMode === 'docked' && !bookReading ? ' assistant-docked' : ''}`}
       >
         <div
           ref={readingRoot}
@@ -851,18 +865,18 @@ export default function NotePane(props: Props) {
             onDraftSend={typeView.assistant?.onDraftSend}
             onReplied={typeView.assistant?.onReplied}
             actionsRef={assistantActions}
-            showLauncher={typeView.assistant?.showLauncher}
+            showLauncher={bookReading ? false : typeView.assistant?.showLauncher}
             visible={assistantOpen && !editing}
             enabled={!editing && !props.globalAssistantOpen}
             // Docked beside the article has no place in a full-screen view.
             mode={
-              (typeView.fullscreen || splitOpen) && assistantMode === 'docked'
+              (typeView.fullscreen || splitOpen || bookReading) && assistantMode === 'docked'
                 ? 'floating'
                 : assistantMode
             }
             onModeChange={setAssistantMode}
             selection={selection}
-            readingRoot={readingRoot}
+            readingRoot={bookReading ? bookReadingRoot : readingRoot}
             onClose={() => setAssistantOpen(false)}
             onOpen={() => setAssistantOpen(true)}
             onChanged={() => {
@@ -911,6 +925,27 @@ export default function NotePane(props: Props) {
         </Suspense>
       )}
       {typeView.dialogs}
+      {bookReading && bookSource && (
+        <Suspense fallback={<Spinner label="正在打开电子书…" />}>
+          <BookReader
+            key={bookSource.id}
+            note={note}
+            file={bookSource}
+            readingRoot={bookReadingRoot}
+            assistantOpen={assistantOpen}
+            onCloseAssistant={() => setAssistantOpen(false)}
+            onClose={closeBook}
+            onSelection={setSelection}
+            onQuote={quoteInAssistant}
+            onScreen={(image) => {
+              if (!assistantActions.current) return '青藜尚未就绪，请稍后重试。';
+              const error = assistantActions.current.addImage(image);
+              if (error) return error;
+              setAssistantOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
       {attachmentsOpen && !editing && (
         <Modal
           title={`所有附件（${note.attachments.length}）`}

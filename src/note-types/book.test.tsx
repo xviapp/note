@@ -25,7 +25,7 @@ function context(question: string): TypeContext {
     } as unknown as NoteDetail,
     editing: false, offline: false, refreshKey: 0, refresh: vi.fn(),
     onAppended: vi.fn(), setAppending: vi.fn(), appending: false,
-    assistantOpen: false, openAssistant: vi.fn(), onOpen: vi.fn(), onNavigate: vi.fn(),
+    assistantOpen: false, openBookReader: vi.fn(), openAssistant: vi.fn(), onOpen: vi.fn(), onNavigate: vi.fn(),
     onCreated: vi.fn(), onChanged: vi.fn(), onError: vi.fn(), confirm: vi.fn(),
   };
 }

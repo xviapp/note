@@ -1,3 +1,5 @@
+import { Blob as NodeBlob } from 'node:buffer';
+import type { NoteDetail } from '../shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Cache = typeof import('./offline-cache');
@@ -145,5 +147,48 @@ describe('file download cancellation', () => {
     await cache.clearPrivateCache();
     await download;
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe('electronic book cache', () => {
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await (await import('./offline-cache')).clearPrivateCache();
+  });
+
+  it('defers the file until reading, then refreshes it automatically in a pinned book', async () => {
+    // fake-indexeddb's structuredClone can copy a native Blob.
+    const data = new NodeBlob(['%PDF-1.4'], { type: 'application/pdf' }) as unknown as Blob;
+    const fetch = vi.fn(async () => {
+      const response = new Response(null, { headers: { 'content-length': String(data.size) } });
+      vi.spyOn(response, 'blob').mockResolvedValue(data);
+      return response;
+    });
+    vi.stubGlobal('fetch', fetch);
+    const cache = await load();
+    const source = { id: 'first', name: 'book.pdf', mime: data.type, size: data.size };
+    const book: NoteDetail = {
+      id: 'book', kind: 'folder', title: '电子书', revision: 1, position: 0,
+      parent_id: null, url: null, file_blob_id: null, current_version_id: null, trash_id: null,
+      created_at: 0, updated_at: 0, content: '', attachments: [], breadcrumbs: [],
+      book: {
+        id: 'book', title: '电子书', source, cover_blob_id: null, author: '', status: 'reading',
+        page_count: 0, pages_read: 0, role_prompt: '', note_id: null, updated_at: 0,
+      },
+    };
+    await cache.rememberNote(book);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await cache.cachedFile('first')).toBeNull();
+    await cache.rememberNote(book, false, cache.cacheEpoch(), { id: 'first', blob: data });
+    expect((await cache.cachedFile('first'))?.size).toBe(data.size);
+    await cache.rememberNote(book, true);
+    await cache.rememberNote({
+      ...book,
+      revision: 2,
+      book: { ...book.book!, source: { ...source, id: 'second' } },
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/files/second', expect.any(Object));
+    expect(await cache.cachedFile('first')).toBeNull();
+    expect((await cache.cachedFile('second'))?.size).toBe(data.size);
   });
 });

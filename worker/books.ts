@@ -6,6 +6,8 @@ import {
   BOOK_STATUS_LABELS,
   BOOK_SUMMARY_LIMIT,
   TEXT_KINDS,
+  isBookSourceMime,
+  type FileInfo,
   type BookDiscussion,
   type BookInfo,
   type BookPageInfo,
@@ -35,15 +37,18 @@ const NOTE_HEADER = '> 由青藜整理本页的讨论，可自由修改；同一
 
 // The nearest book among the note and its ancestors.
 export async function bookOf(env: Env, id: string): Promise<BookInfo | null> {
-  return env.DB.prepare(
+  const row = await env.DB.prepare(
     `WITH RECURSIVE parents(id,parent_id,depth) AS (
       SELECT id,parent_id,0 FROM nodes WHERE id=?
       UNION ALL SELECT n.id,n.parent_id,p.depth+1 FROM nodes n JOIN parents p ON p.parent_id=n.id WHERE p.depth<200
-    ) SELECT b.node_id id,n.title,b.author,b.status,b.page_count,b.pages_read,b.role_prompt,b.note_id,b.cover_blob_id,b.updated_at
-    FROM parents p JOIN books b ON b.node_id=p.id JOIN nodes n ON n.id=p.id ORDER BY p.depth LIMIT 1`,
+    ) SELECT b.node_id id,n.title,b.author,b.status,b.page_count,b.pages_read,b.role_prompt,b.note_id,b.cover_blob_id,b.updated_at,
+      CASE WHEN f.id IS NOT NULL THEN json_object('id',f.id,'name',f.name,'mime',f.mime,'size',f.size,'key_id',f.key_id) END source
+    FROM parents p JOIN books b ON b.node_id=p.id JOIN nodes n ON n.id=p.id
+    LEFT JOIN blobs f ON f.id=b.source_blob_id AND f.state='ready' ORDER BY p.depth LIMIT 1`,
   )
     .bind(id)
-    .first<BookInfo>();
+    .first<Omit<BookInfo, 'source'> & { source: string | null }>();
+  return row && { ...row, source: row.source ? JSON.parse(row.source) as FileInfo : null };
 }
 async function book(env: Env, id: string): Promise<BookInfo> {
   const found = await bookOf(env, id);
@@ -113,10 +118,18 @@ export async function saveBook(
     if ((file.key_id ?? null) !== (node.key_id ?? null))
       throw new AppError(400, '封面的加密设置与书籍不同，请重新上传。');
   }
+  const source = data.sourceId === undefined ? current.source?.id ?? null
+    : data.sourceId === null ? null : idValue(data.sourceId);
+  if (source && data.sourceId !== undefined) {
+    const file = await getBlob(env, source);
+    if (!isBookSourceMime(file.mime)) throw new AppError(400, '电子书文件需要使用 PDF 或 EPUB。');
+    if ((file.key_id ?? null) !== (node.key_id ?? null))
+      throw new AppError(400, '电子书文件的加密设置与书籍不同，请重新上传。');
+  }
   const now = Date.now();
   const results = await env.DB.batch([
     env.DB.prepare(
-      'UPDATE books SET author=?,status=?,page_count=?,pages_read=?,role_prompt=?,cover_blob_id=?,updated_at=? WHERE node_id=? AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND revision=? AND trash_id IS NULL)',
+      'UPDATE books SET author=?,status=?,page_count=?,pages_read=?,role_prompt=?,cover_blob_id=?,source_blob_id=?,updated_at=? WHERE node_id=? AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND revision=? AND trash_id IS NULL)',
     ).bind(
       fields.author,
       fields.status,
@@ -124,6 +137,7 @@ export async function saveBook(
       fields.pagesRead,
       fields.role,
       cover,
+      source,
       now,
       id,
       id,

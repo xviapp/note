@@ -225,6 +225,17 @@ export function newSalt(): string {
 export function sniffMime(bytes: Uint8Array, fallback = 'application/octet-stream'): string {
   const text = String.fromCharCode(...bytes.subarray(0, 64));
   if (text.startsWith('%PDF-')) return 'application/pdf';
+  // An EPUB's first ZIP entry is the uncompressed mimetype file.
+  if (
+    text.startsWith('PK\x03\x04') &&
+    bytes[8] === 0 &&
+    bytes[9] === 0 &&
+    bytes[26] === 8 &&
+    bytes[27] === 0 &&
+    bytes[28] === 0 &&
+    bytes[29] === 0 &&
+    text.slice(30, 58) === 'mimetypeapplication/epub+zip'
+  ) return 'application/epub+zip';
   if (bytes[0] === 137 && text.slice(1, 4) === 'PNG') return 'image/png';
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
   if (text.startsWith('GIF87a') || text.startsWith('GIF89a')) return 'image/gif';

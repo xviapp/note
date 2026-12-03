@@ -266,6 +266,7 @@ function noteFiles(note: NoteDetail): FileInfo[] {
     files.set(note.icon_file_id, { id: note.icon_file_id, name: '', mime: '', size: 0 });
   if (note.book?.cover_blob_id)
     files.set(note.book.cover_blob_id, { id: note.book.cover_blob_id, name: '', mime: '', size: 0 });
+  if (note.book?.id === note.id && note.book.source) files.set(note.book.source.id, note.book.source);
   // Uploaded images can also be referenced by another note's Markdown.
   for (const match of note.content.matchAll(/\/api\/files\/([a-zA-Z0-9_-]+)/g))
     if (!files.has(match[1])) files.set(match[1], { id: match[1], name: '', mime: '', size: 0 });
@@ -615,14 +616,30 @@ export function rememberNote(
       return;
     }
     const descriptors = noteFiles(plain);
-    if (bytes(detail) + descriptors.reduce((sum, file) => sum + file.size, 0) > readLimit())
+    // Defer a book's source until reading, while keeping pinned books up to date.
+    let deferredSource: string | undefined;
+    const source = plain.book?.id === plain.id ? plain.book.source : null;
+    if (source && !pin && !downloaded) {
+      const previous = await transaction('readonly', (tx) =>
+        request<CachedNote | undefined>(tx.objectStore('notes').get(plain.id)),
+      );
+      if (!previous?.pinned) deferredSource = source.id;
+    }
+    const totalSize = descriptors.reduce((sum, file) => sum + (file.id === deferredSource ? 0 : file.size), 0);
+    if (bytes(detail) + totalSize > readLimit())
       throw new Error('此文件超过本机缓存上限，请先在设置中提高上限。');
     const files: CachedFile[] = [];
     let failure: Error | undefined;
+    let missingSource = false;
     for (const file of descriptors) {
       try {
         if (epoch !== cacheEpoch()) throw new Error('缓存操作已取消。');
-        const blob = downloaded?.id === file.id ? downloaded.blob : await rawFile(file.id);
+        const blob = downloaded?.id === file.id ? downloaded.blob
+          : file.id === deferredSource ? await cachedFile(file.id) : await rawFile(file.id);
+        if (!blob) {
+          missingSource = true;
+          continue;
+        }
         if (file.size && blob.size !== file.size) throw new Error('文件下载不完整，请重试。');
         files.push({ id: file.id, blob });
         if (bytes(detail) + files.reduce((sum, item) => sum + item.blob.size, 0) > readLimit())
@@ -634,7 +651,7 @@ export function rememberNote(
     }
     if (epoch !== cacheEpoch()) throw new Error('缓存操作已取消。');
     if (failure && pin) throw failure;
-    await commitNote(detail, files, !failure, pin, epoch);
+    await commitNote(detail, files, !failure && !missingSource, pin, epoch);
   };
   // Serialize large downloads; transactions protect commits between tabs too.
   const result = queue.then(job).catch(async (error) => {

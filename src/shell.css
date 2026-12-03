@@ -575,7 +575,7 @@ button:active:not(:disabled) {
     flex-wrap: wrap;
   }
   /* Reading surfaces keep their drawer/full-screen geometry. */
-  .modal:not(.toc-modal):not(.pdf-modal) {
+  .modal:not(.toc-modal):not(.pdf-modal):not(.book-reader) {
     margin: auto;
     max-width: calc(100vw - 32px);
     max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom)));
