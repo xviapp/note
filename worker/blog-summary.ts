@@ -25,6 +25,7 @@ export async function generateSummary(env: Env, title: string, content: string):
   let reply = '';
   try {
     for await (const delta of deepseekReply(
+      env,
       key,
       [
         { role: 'system', content: SYSTEM },

@@ -11,6 +11,7 @@ const message = (id: string, role: ChatMessage['role'], status: ChatMessage['sta
   ({ id, sequence: 0, role, status, content, createdAt: 0 });
 let reply: ChatMessage;
 beforeEach(() => {
+  window.dispatchEvent(new Event('note:cache-reset'));
   reply = message('a1', 'assistant', 'pending', '');
   cachedApi.mockReset().mockResolvedValue(undefined);
   api.mockReset().mockImplementation(async (path: string) => {
@@ -182,4 +183,17 @@ it('shows the cached conversation until the server answers', async () => {
   expect(view.result.current.loading).toBe(false);
   act(() => answer({ messages: [message('u2', 'user', 'completed', '服务器上的')], nextBefore: null, busy: false }));
   await waitFor(() => expect(view.result.current.messages.map((m) => m.content)).toEqual(['服务器上的']));
+});
+
+it('reuses a recent idle conversation and settings until session reset', async () => {
+  const first = conversation();
+  await waitFor(() => expect(first.result.current.loading).toBe(false));
+  first.unmount();
+  const second = conversation();
+  await waitFor(() => expect(second.result.current.loading).toBe(false));
+  expect(api).toHaveBeenCalledTimes(2);
+  second.unmount();
+  window.dispatchEvent(new Event('note:cache-reset'));
+  conversation();
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(4));
 });

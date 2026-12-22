@@ -83,7 +83,7 @@ async function configure() {
   await ok('/api/ai/settings', 'PUT', { apiKey: key });
 }
 function provider(content = '# 阅读结论\n\n解释所选文字。', complete: boolean | 'length' = true, reasoning = '') {
-  const data = `: keepalive\r\n\r\n${reasoning ? `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: reasoning } }] })}\n\n` : ''}data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\r\n\r\n${complete ? `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: complete === 'length' ? 'length' : 'stop' }] })}\n\ndata: [DONE]\n\n` : ''}`;
+  const data = `: keepalive\r\n\r\n${reasoning ? `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: reasoning } }] })}\n\n` : ''}data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\r\n\r\n${complete ? `data: ${JSON.stringify({ usage: { prompt_tokens: 37, completion_tokens: 9 }, choices: [{ delta: {}, finish_reason: complete === 'length' ? 'length' : 'stop' }] })}\n\ndata: [DONE]\n\n` : ''}`;
   const bytes = new TextEncoder().encode(data);
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -901,7 +901,11 @@ describe('per-file DeepSeek assistant', () => {
     ).toBe(400);
     await configure();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => provider());
+    const beforeUsage = await ok<{input:number;output:number}>('/api/storage/resources');
     const stream = await chat(first);
+    expect(await ok('/api/storage/resources')).toMatchObject({
+      input: beforeUsage.input + 37, output: beforeUsage.output + 9,
+    });
     expect(stream.map((e) => e.type)).toEqual(['start', 'delta', 'done']);
     expect(stream[1]).toMatchObject({ type: 'delta', content: '# 阅读结论\n\n解释所选文字。' });
     const payload = JSON.parse(String(fetch.mock.calls[0][1]?.body));

@@ -1,3 +1,4 @@
+import { ResourceSettings, HistorySettings } from './ResourceSettings';
 import { useEffect, useRef, useState } from 'react';
 import { Palette, HardDrive, LogOut, RotateCcw, ShieldCheck, Type } from 'lucide-react';
 import { api, formatBytes } from '../api';
@@ -185,6 +186,8 @@ export function Settings({
           </button>
         </section>
       )}
+      {section === 'resources' && <ResourceSettings />}
+      {section === 'storage' && <HistorySettings confirm={confirm} onChanged={onChanged} />}
       {section === 'account' && (
         <section className="settings-section">
           <h2>

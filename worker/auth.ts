@@ -1,4 +1,4 @@
-import type { Env, Session, Site } from './types';
+import type { BlobRow, Env, Session, Site } from './types';
 import { findTokenSession } from './tokens';
 import { AppError, body, json, textValue } from './http';
 import {
@@ -138,7 +138,8 @@ function cookie(
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(request.url).hostname);
   return `${name}=${token}; Path=${path}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${local && new URL(request.url).protocol === 'http:' ? '' : '; Secure'}`;
 }
-export async function findSession(request: Request, env: Env): Promise<Session | null> {
+type CheckedSession = Session & { download?: BlobRow | null };
+export async function findSession(request: Request, env: Env, fileId?: string): Promise<CheckedSession | null> {
   const bearer = request.headers.get('authorization')?.match(/^Bearer (\S+)$/)?.[1];
   if (bearer) return findTokenSession(bearer, env);
   const token = request.headers
@@ -148,14 +149,22 @@ export async function findSession(request: Request, env: Env): Promise<Session |
     .find((x) => x.startsWith(`${COOKIE}=`))
     ?.slice(COOKIE.length + 1);
   if (!token || token.length > 128) return null;
-  return env.DB.prepare(
-    'SELECT s.token_hash,s.epoch,s.expires_at FROM sessions s JOIN site c ON c.id=1 WHERE s.token_hash=? AND s.expires_at>? AND s.epoch=c.auth_epoch AND c.password_hash IS NOT NULL',
+  // One indexed lookup per browser Range request. A missing file must
+  // not turn a valid session into a 401. Bearer tokens take the path above.
+  const join = fileId ? "LEFT JOIN blobs b ON b.id=? AND b.state='ready'" : '';
+  const row = await env.DB.prepare(
+    `SELECT s.token_hash,s.epoch,s.expires_at${fileId ? ',b.*' : ''}
+     FROM sessions s JOIN site c ON c.id=1 ${join}
+     WHERE s.token_hash=? AND s.expires_at>? AND s.epoch=c.auth_epoch AND c.password_hash IS NOT NULL`,
   )
-    .bind(await digest(token), Date.now())
-    .first<Session>();
+    .bind(...(fileId ? [fileId] : []), await digest(token), Date.now())
+    .first<Session & BlobRow>();
+  if (!row || !fileId) return row;
+  const { token_hash, epoch, expires_at, ...file } = row;
+  return { token_hash, epoch, expires_at, download: file.id ? file : null };
 }
-export async function requireSession(request: Request, env: Env): Promise<Session> {
-  const session = await findSession(request, env);
+export async function requireSession(request: Request, env: Env, fileId?: string): Promise<CheckedSession> {
+  const session = await findSession(request, env, fileId);
   if (!session) throw new AppError(401, '登录已失效，请重新输入密码。', 'UNAUTHENTICATED');
   return session;
 }

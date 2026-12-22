@@ -21,7 +21,7 @@ export const MAX_FILE_BYTES = 50_000_000;
 export const MAX_TEXT_BYTES = 1_048_576;
 // Types a stored object may have (as in backups).
 export const STORED_MIME =
-  /^(text\/(plain|html)(; charset=utf-8)?|application\/(json(; charset=utf-8)?|pdf|epub\+zip|octet-stream)|image\/(png|jpeg|gif|webp|avif|svg\+xml))$/;
+  /^(text\/(plain|html)(; charset=utf-8)?|application\/(json(; charset=utf-8)?|pdf|epub\+zip|x-htmlbook|octet-stream)|image\/(png|jpeg|gif|webp|avif|svg\+xml))$/;
 const TEXT_MIME = /^(text\/(plain|html)|application\/json); charset=utf-8$/;
 const DAY = 86400_000;
 export const LIBRARY_UNREFERENCED = blobUnreferenced('blobs.id');
@@ -62,7 +62,19 @@ async function reserve(
     .run();
   return row;
 }
-async function finish(env: Env, file: BlobRow): Promise<BlobRow> {
+async function finish(env: Env, file: BlobRow, checksum?: string): Promise<BlobRow> {
+  if (checksum) {
+    // R2 verified the upload. Resolve the physical key atomically so a
+    // concurrent cleanup, encryption change or upload cannot race the lookup.
+    const saved = await env.DB.prepare(
+      `UPDATE blobs SET state='ready',sha256=?,
+       shared_key=coalesce((SELECT shared_key FROM blobs WHERE sha256=? AND size=?
+         AND mime=? AND key_id IS NULL AND state='ready' LIMIT 1),object_key)
+       WHERE id=? AND state='pending' RETURNING *`,
+    ).bind(checksum, checksum, file.size, file.mime, file.id).first<BlobRow>();
+    if (!saved) throw new AppError(409, '上传预留已过期，请重新上传。');
+    return saved;
+  }
   const changed = await env.DB.prepare(
     "UPDATE blobs SET state='ready' WHERE id=? AND state='pending' RETURNING id",
   )
@@ -87,14 +99,16 @@ async function putReserved(
   body: ArrayBuffer | ArrayBufferView | Blob | ReadableStream<Uint8Array> | string,
   transfers: Promise<unknown>[] = [],
   onFailure?: (error: unknown) => Promise<void>,
+  checksum?: string,
 ): Promise<BlobRow> {
   let put: Promise<unknown> | undefined;
   try {
     put = env.FILES.put(file.object_key, body, {
+      ...(checksum ? { sha256: checksum } : {}),
       httpMetadata: { contentType: file.key_id ? 'application/octet-stream' : file.mime },
     });
     await Promise.all([put, ...transfers]);
-    return await finish(env, file);
+    return await finish(env, file, checksum);
   } catch (error) {
     await onFailure?.(error).catch(() => {});
     await Promise.allSettled([...(put ? [put] : []), ...transfers]);
@@ -190,6 +204,8 @@ export async function uploadFile(env: Env, request: Request): Promise<BlobRow> {
     if (!(await env.DB.prepare('SELECT 1 FROM encryption_keys WHERE id=?').bind(keyId).first()))
       throw new AppError(404, '密钥不存在，请重新设置密码。');
   }
+  const checksum = !keyId ? request.headers.get('x-note-sha256') || undefined : undefined;
+  if (checksum && !/^[a-f0-9]{64}$/.test(checksum)) throw new AppError(400, '文件校验值无效。');
   const declared = request.headers.get('content-length');
   if (declared !== null && Number(declared) !== size)
     throw new AppError(400, '上传未完成或文件大小发生变化，请重新选择文件。');
@@ -278,7 +294,7 @@ export async function uploadFile(env: Env, request: Request): Promise<BlobRow> {
       await reader.cancel().catch(() => {});
       await stream.readable.cancel(error).catch(() => {});
       await writer.abort(error).catch(() => {});
-    });
+    }, checksum);
   } catch (error) {
     await reader.cancel().catch(() => {});
     await stream.readable.cancel(error).catch(() => {});
@@ -289,7 +305,7 @@ export async function uploadFile(env: Env, request: Request): Promise<BlobRow> {
 // The plain bytes of an object; a sealed one needs its key in the request.
 export async function readBytes(env: Env, file: BlobRow): Promise<Uint8Array<ArrayBuffer>> {
   const key = file.key_id ? keyFor(env, file.key_id) : null;
-  const object = await env.FILES.get(file.object_key);
+  const object = await env.FILES.get(file.shared_key ?? file.object_key);
   if (!object) throw new AppError(503, '内容暂时无法读取，请稍后重试。');
   const bytes = new Uint8Array(await object.arrayBuffer());
   return key ? openBytes(key, bytes) : bytes;
@@ -306,14 +322,15 @@ export async function readBody(
   const file = await getBlob(env, blobId);
   if (!file.key_id || env.KEYS?.has(file.key_id))
     return { content: new TextDecoder().decode(await readBytes(env, file)) };
-  const object = await env.FILES.get(file.object_key);
+  const object = await env.FILES.get(file.shared_key ?? file.object_key);
   if (!object) throw new AppError(503, '正文暂时无法读取，请稍后重试。');
   const bytes = new Uint8Array(await object.arrayBuffer());
   if (sealedKeyId(bytes) !== file.key_id) throw new AppError(503, '正文已损坏，无法解密。');
   return { content: '', sealed: toBase64Url(bytes) };
 }
-export async function serveFile(env: Env, request: Request, id: string): Promise<Response> {
-  const file = await getBlob(env, id),
+export async function serveFile(env: Env, request: Request, id: string, checked?: BlobRow | null): Promise<Response> {
+  if (checked === null) throw new AppError(404, '文件不存在或已被清理。', 'FILE_UNAVAILABLE');
+  const file = checked ?? await getBlob(env, id),
     range = request.headers.get('range');
   let partial: { offset: number; length: number } | undefined;
   if (range && request.method !== 'HEAD') {
@@ -336,8 +353,8 @@ export async function serveFile(env: Env, request: Request, id: string): Promise
   }
   const object =
     request.method === 'HEAD'
-      ? await env.FILES.head(file.object_key)
-      : await env.FILES.get(file.object_key, partial ? { range: partial } : undefined);
+      ? await env.FILES.head(file.shared_key ?? file.object_key)
+      : await env.FILES.get(file.shared_key ?? file.object_key, partial ? { range: partial } : undefined);
   if (!object) throw new AppError(404, '文件不存在。');
   const inline =
     !file.key_id &&
@@ -377,7 +394,7 @@ export async function discardFile(env: Env, id: string): Promise<boolean> {
     .bind(id)
     .first<BlobRow>();
   if (!file) return false;
-  await env.FILES.delete(file.object_key);
+  if (!file.shared_key) await env.FILES.delete(file.object_key);
   await env.DB.prepare("DELETE FROM blobs WHERE id=? AND state='deleting'").bind(id).run();
   return true;
 }

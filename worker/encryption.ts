@@ -358,12 +358,12 @@ export async function swapObject(
     });
     const [changed, , ...rest] = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE blobs SET object_key=?,key_id=?,size=? WHERE id=? AND object_key=? AND state='ready' RETURNING id",
+        "UPDATE blobs SET object_key=?,key_id=?,size=?,shared_key=NULL,sha256=NULL WHERE id=? AND object_key=? AND state='ready' RETURNING id",
       ).bind(objectKey, target, bytes.byteLength, file.id, file.object_key),
       // An export still downloading the old content keeps it until it ends.
       env.DB.prepare(
-        'INSERT OR IGNORE INTO retired_objects(object_key,retired_at) SELECT ?,? WHERE EXISTS(SELECT 1 FROM backup_files WHERE object_key=?)',
-      ).bind(file.object_key, Date.now(), file.object_key),
+        'INSERT OR IGNORE INTO retired_objects(object_key,retired_at) SELECT ?,? WHERE ? IS NULL AND EXISTS(SELECT 1 FROM backup_files WHERE object_key=?)',
+      ).bind(file.object_key, Date.now(), file.shared_key ?? null, file.object_key),
       env.DB.prepare('SELECT 1 FROM retired_objects WHERE object_key=?').bind(file.object_key),
       ...also,
     ]);
@@ -376,7 +376,7 @@ export async function swapObject(
       .run();
     throw error;
   }
-  if (!retained) await env.FILES.delete(file.object_key).catch(() => {});
+  if (!retained && !file.shared_key) await env.FILES.delete(file.object_key).catch(() => {});
   return { id: file.id, key_id: target, size: bytes.byteLength };
 }
 // Re-sealed D1 values from the plan, plus summaries of re-sealed notes.

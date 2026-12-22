@@ -108,10 +108,6 @@
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
 
-  .book-reader .book-reader-size {
-    display: none;
-  }
-
   .book-reader .modal-heading {
     padding: 4px 8px;
   }
@@ -123,5 +119,126 @@
 
   .book-reader .pdf-toolbar label {
     width: 42px;
+  }
+}
+
+.epub-scroll.is-paged {
+  position: relative;
+  overflow: hidden;
+  touch-action: pan-y;
+  container-type: size;
+}
+
+.epub-scroll.is-paged .epub-chapter {
+  box-sizing: border-box;
+  height: 100%;
+  width: 100%;
+  max-width: none;
+  padding: 18px 20px;
+  column-count: 1;
+  column-gap: 40px;
+  column-fill: auto;
+}
+
+.epub-scroll.is-paged .epub-chapter img {
+  max-height: calc(100cqh - 36px);
+  object-fit: contain;
+}
+
+.epub-scroll.is-paged .epub-status {
+  position: absolute;
+  inset: 16px;
+  margin: 0;
+}
+
+.book-reader .pdf-scroll.is-swipeable {
+  touch-action: pan-y;
+}
+
+.book-reader.is-immersive .modal-heading {
+  position: absolute;
+  top: max(8px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 2;
+  border: 0;
+  padding: 0;
+}
+
+.book-reader.is-immersive :is(.book-reader-capture span, .modal-heading-actions > button:last-child, .pdf-toolbar) {
+  display: none;
+}
+
+.book-reader.is-immersive .modal-heading h2 {
+  display: block;
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.book-reader.is-immersive .modal-heading-actions {
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.book-reader.is-immersive .modal-heading-actions button {
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.book-reader.is-immersive .book-reader-capture {
+  padding: 0;
+  border: 0;
+}
+
+.html-book {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: white;
+}
+
+.html-reader {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--surface);
+  outline: none;
+}
+
+.html-reader-actions {
+  position: absolute;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  left: calc(24px + env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 6px 24px -4px var(--shadow-strong);
+}
+
+.html-reader-actions .icon-button {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
+.html-reader-actions .text-button {
+  margin-inline: 6px 12px;
+}
+
+@media (max-width: 760px) {
+  .html-reader-actions {
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    left: calc(12px + env(safe-area-inset-left));
   }
 }

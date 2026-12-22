@@ -5,6 +5,7 @@ export interface Env {
   APP_SECRET: string;
   SETUP_TOKEN: string;
   APP_NAME?: string;
+  CF_ANALYTICS_TOKEN?: string;
   // Test servers point this at a local stand-in; production leaves it unset.
   DEEPSEEK_BASE_URL?: string;
   // Content keys sent with this request (AI features only), held in memory.
@@ -33,6 +34,7 @@ export interface Session {
 export interface BlobRow {
   id: string;
   object_key: string;
+  shared_key?: string | null;
   name: string;
   mime: string;
   size: number;

@@ -86,9 +86,28 @@ export function bookFields(data: Record<string, unknown>, current?: BookInfo): B
       : textValue(data.rolePrompt, '角色提示词', BOOK_ROLE_LIMIT, true).trim();
   return { author, status, pageCount, pagesRead, role };
 }
-export function insertBook(env: Env, id: string, fields: BookFields) {
+export async function bookFiles(env: Env, data: Record<string, unknown>, scope: string | null) {
+  const cover = data.coverId == null ? null : idValue(data.coverId);
+  const source = data.sourceId == null ? null : idValue(data.sourceId);
+  if (cover) {
+    const file = await getBlob(env, cover);
+    if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(file.mime) || file.size > BOOK_PAGE_IMAGE_LIMIT)
+      throw new AppError(400, '封面需要使用不超过 5 MiB 的图片。');
+    if ((file.key_id ?? null) !== scope)
+      throw new AppError(400, '封面的加密设置与书籍不同，请重新上传。');
+  }
+  if (source) {
+    const file = await getBlob(env, source);
+    if (!isBookSourceMime(file.mime)) throw new AppError(400, '电子书文件需要使用 PDF、EPUB 或 HTML 书籍包。');
+    if ((file.key_id ?? null) !== scope)
+      throw new AppError(400, '电子书文件的加密设置与书籍不同，请重新上传。');
+  }
+  return { cover, source };
+}
+
+export function insertBook(env: Env, id: string, fields: BookFields, files: { cover: string | null; source: string | null }) {
   return env.DB.prepare(
-    'INSERT INTO books(node_id,author,status,page_count,pages_read,role_prompt,updated_at) VALUES(?,?,?,?,?,?,?)',
+    'INSERT INTO books(node_id,author,status,page_count,pages_read,role_prompt,cover_blob_id,source_blob_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
   ).bind(
     id,
     fields.author,
@@ -96,6 +115,8 @@ export function insertBook(env: Env, id: string, fields: BookFields) {
     fields.pageCount,
     fields.pagesRead,
     fields.role,
+    files.cover,
+    files.source,
     Date.now(),
   );
 }
@@ -111,21 +132,8 @@ export async function saveBook(
   const title = data.title === undefined ? node.title : textValue(data.title, '书名', 200).trim();
   if (!title) throw new AppError(400, '请输入书名。');
   const cover = data.coverId === undefined ? current.cover_blob_id : data.coverId === null ? null : idValue(data.coverId);
-  if (cover) {
-    const file = await getBlob(env, cover);
-    if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(file.mime) || file.size > BOOK_PAGE_IMAGE_LIMIT)
-      throw new AppError(400, '封面需要使用不超过 5 MiB 的图片。');
-    if ((file.key_id ?? null) !== (node.key_id ?? null))
-      throw new AppError(400, '封面的加密设置与书籍不同，请重新上传。');
-  }
-  const source = data.sourceId === undefined ? current.source?.id ?? null
-    : data.sourceId === null ? null : idValue(data.sourceId);
-  if (source && data.sourceId !== undefined) {
-    const file = await getBlob(env, source);
-    if (!isBookSourceMime(file.mime)) throw new AppError(400, '电子书文件需要使用 PDF 或 EPUB。');
-    if ((file.key_id ?? null) !== (node.key_id ?? null))
-      throw new AppError(400, '电子书文件的加密设置与书籍不同，请重新上传。');
-  }
+  const files = await bookFiles(env, { ...data, coverId: cover }, node.key_id ?? null);
+  const source = data.sourceId === undefined ? current.source?.id ?? null : files.source;
   const now = Date.now();
   const results = await env.DB.batch([
     env.DB.prepare(
@@ -176,6 +184,7 @@ async function generate(
   const apiKey = await readApiKey(env);
   let text = '';
   for await (const delta of deepseekReply(
+    env,
     apiKey,
     messages,
     AbortSignal.timeout(180_000),

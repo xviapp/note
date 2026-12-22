@@ -10,6 +10,7 @@ import {
 import { FileText, X } from 'lucide-react';
 import { api, ApiError, fileUrl, lockNote, unlockNote } from '../api';
 import {
+  HTML_BOOK_MIME,
   TEXT_KINDS,
   variantOf,
   type FileInfo,
@@ -865,7 +866,7 @@ export default function NotePane(props: Props) {
             onDraftSend={typeView.assistant?.onDraftSend}
             onReplied={typeView.assistant?.onReplied}
             actionsRef={assistantActions}
-            showLauncher={bookReading ? false : typeView.assistant?.showLauncher}
+            showLauncher={bookReading ? bookSource?.mime === HTML_BOOK_MIME : typeView.assistant?.showLauncher}
             visible={assistantOpen && !editing}
             enabled={!editing && !props.globalAssistantOpen}
             // Docked beside the article has no place in a full-screen view.
@@ -929,6 +930,7 @@ export default function NotePane(props: Props) {
         <Suspense fallback={<Spinner label="正在打开电子书…" />}>
           <BookReader
             key={bookSource.id}
+            onNavigate={(id) => { closeBook(); props.onNavigate(id); }}
             note={note}
             file={bookSource}
             readingRoot={bookReadingRoot}

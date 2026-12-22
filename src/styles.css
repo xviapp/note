@@ -5325,3 +5325,17 @@ button.node-list-toggle:focus-visible {
 .blog-posts .small {
   margin-inline-start: auto;
 }
+
+.resource-book {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.resource-book span + span {
+  flex-shrink: 0;
+  color: var(--muted);
+}

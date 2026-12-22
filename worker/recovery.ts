@@ -157,7 +157,8 @@ export async function cleanup(
   for (let offset = 0; offset < candidates.results.length; offset += 20) {
     const batch = candidates.results.slice(offset, offset + 20);
     try {
-      await env.FILES.delete(batch.map((file) => file.object_key));
+      const keys = batch.filter(file => !file.shared_key).map(file => file.object_key);
+      if (keys.length) await env.FILES.delete(keys);
       const result = await env.DB.prepare(
         `DELETE FROM blobs WHERE state='deleting' AND id IN (${batch.map(() => '?').join(',')}) RETURNING id`,
       ).bind(...batch.map((file) => file.id)).all<{ id: string }>();

@@ -138,22 +138,22 @@ async function messageRow(env: Env, nodeId: string, id: string): Promise<Message
 async function message(env: Env, nodeId: string, id: string): Promise<ChatMessage> {
   return present(env, await messageRow(env, nodeId, id));
 }
-async function expireRequests(env: Env, id: string): Promise<void> {
-  await env.DB.prepare(
+function expireRequests(env: Env, id: string) {
+  return env.DB.prepare(
     `UPDATE assistant_messages SET status='interrupted',error='生成已中断，可以重新提问。'
     WHERE node_id=? AND status='pending' AND EXISTS(SELECT 1 FROM assistant_threads WHERE node_id=? AND locked_until<=?)`,
   )
-    .bind(id, id, Date.now())
-    .run();
+    .bind(id, id, Date.now());
 }
 export async function chatHistory(env: Env, id: string, before: number): Promise<ChatHistory> {
   requireKey(env, await assistantNode(env, id));
-  await expireRequests(env, id);
-  const rows = await env.DB.prepare(
-    `${MESSAGE_QUERY} WHERE m.node_id=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT 21`,
-  )
-    .bind(id, before)
-    .all<MessageRow>();
+  const [, rows, locks] = await env.DB.batch<MessageRow & { locked_until: number }>([
+    expireRequests(env, id),
+    env.DB.prepare(
+      `${MESSAGE_QUERY} WHERE m.node_id=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT 21`,
+    ).bind(id, before),
+    env.DB.prepare('SELECT locked_until FROM assistant_threads WHERE node_id=?').bind(id),
+  ]);
   // Large attachment snapshots must not turn a history page into an unbounded
   // R2/JSON allocation. A single large message is always returned in full.
   const page: MessageRow[] = [];
@@ -164,9 +164,7 @@ export async function chatHistory(env: Env, id: string, before: number): Promise
     bytes += row.body_size ?? 0;
   }
   page.reverse();
-  const thread = await env.DB.prepare('SELECT locked_until FROM assistant_threads WHERE node_id=?')
-    .bind(id)
-    .first<{ locked_until: number }>();
+  const thread = locks.results[0];
   return {
     messages: await Promise.all(page.map((row) => present(env, row))),
     nextBefore: rows.results.length > page.length ? page[0].sequence : null,
@@ -503,6 +501,7 @@ export async function sendChat(
           context: prepared.usage,
         });
         for await (const delta of deepseekReply(
+          env,
           apiKey,
           prepared.messages,
           signal,

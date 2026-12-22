@@ -27,7 +27,76 @@ async function mathImage(element: Element, scale: number): Promise<string> {
   return canvas.toDataURL('image/png');
 }
 
-export async function captureReading(root: HTMLElement): Promise<HTMLCanvasElement> {
+export async function captureReading(
+  root: HTMLElement,
+  area?: { x: number; y: number; width: number; height: number },
+): Promise<HTMLCanvasElement> {
+  if (root instanceof HTMLIFrameElement && root.contentDocument) {
+    const [{ default: html2canvas }, { readingBlocks }] = await Promise.all([
+      import('html2canvas'),
+      import('./html-chapter'),
+    ]);
+    const doc = root.contentDocument;
+    const { scrollX: x, scrollY: y } = doc.defaultView!;
+    const topEdge = area?.y ?? 0;
+    const height = area?.height ?? root.clientHeight;
+    // html2canvas clones before clipping. Keep one empty spacer per run of
+    // offscreen rows, including the gaps between them, to preserve scroll.
+    const hidden = new Set<Element>();
+    const spacers = new Set<Element>();
+    const heights: (number | null)[] = [];
+    let last: Element | null = null;
+    let top = 0;
+    const blocks = `${readingBlocks}, .quantum-content section > p, body > p, main > p`;
+    for (const block of doc.querySelectorAll(blocks)) {
+      const box = block.getBoundingClientRect();
+      if (box.bottom >= topEdge - 64 && box.top <= topEdge + height + 64) {
+        heights.push(null);
+        last = null;
+        continue;
+      }
+      if (
+        last &&
+        last.nextElementSibling === block &&
+        last.tagName === block.tagName &&
+        box.top >= top
+      ) {
+        hidden.add(block);
+        heights[heights.length - 1] = box.bottom - top;
+      } else {
+        spacers.add(block);
+        top = box.top;
+        heights.push(box.height);
+      }
+      last = block;
+    }
+    return html2canvas(doc.body, {
+      width: area?.width ?? root.clientWidth,
+      height,
+      x: x + (area?.x ?? 0),
+      y: y + topEdge,
+      scale: Math.min(
+        devicePixelRatio || 1,
+        2,
+        2200 / Math.max(height, area?.width ?? root.clientWidth),
+      ),
+      logging: false,
+      ignoreElements: (element) =>
+        hidden.has(element) ||
+        (!!element.parentElement && spacers.has(element.parentElement)) ||
+        element.matches('.katex > .katex-mathml'),
+      onclone(copy) {
+        copy.querySelectorAll<HTMLElement>(blocks).forEach((block, index) => {
+          const size = heights[index];
+          block.style.contentVisibility = 'visible';
+          if (size == null) return;
+          block.replaceChildren();
+          block.style.cssText += `;box-sizing:border-box!important;height:${size}px!important;overflow:hidden`;
+        });
+        copy.defaultView?.scrollTo(x, y);
+      },
+    });
+  }
   const rect = root.getBoundingClientRect();
   const visible = (element: Element) => {
     const box = element.getBoundingClientRect();

@@ -314,8 +314,9 @@ export const BOOK_ROLE_PRESETS = [
   },
 ] as const;
 export const BOOK_PAGE_IMAGE_LIMIT = 5 * 1_048_576;
+export const HTML_BOOK_MIME = 'application/x-htmlbook';
 export const EPUB_MIME = 'application/epub+zip';
-export const isBookSourceMime = (mime: string) => mime === 'application/pdf' || mime === EPUB_MIME;
+export const isBookSourceMime = (mime: string) => mime === 'application/pdf' || mime === EPUB_MIME || mime === HTML_BOOK_MIME;
 
 export interface BookInfo {
   id: string;

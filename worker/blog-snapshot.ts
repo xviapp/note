@@ -58,7 +58,7 @@ const POSTS = `${ONLINE}
   WHERE ${SHOWN}
   ORDER BY p.published_at DESC,p.node_id`;
 const FILES = `${ONLINE}
-  SELECT DISTINCT b.id,b.object_key,b.name,b.mime
+  SELECT DISTINCT b.id,coalesce(b.shared_key,b.object_key) object_key,b.name,b.mime
   FROM blog_tree t
   CROSS JOIN blog_posts p ON p.node_id=t.id
   CROSS JOIN site s ON s.id=1

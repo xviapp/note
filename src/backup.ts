@@ -1,7 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { api, parse } from './api';
 import { BACKUP_METADATA_LIMIT, validateBackup, type LibraryBackup } from '../shared/backup';
-import type { FileEntry, ZipReader } from '@zip.js/zip.js';
+import type { FileEntry } from '@zip.js/zip.js';
 
 const archiveDevice = registerPlugin<{
   begin(options: { name: string }): Promise<{ cancelled: boolean; id: string }>;
@@ -63,8 +63,7 @@ async function destination(name: string): Promise<Destination | null> {
     stream: new WritableStream({
       write(chunk: Uint8Array<ArrayBuffer>) {
         size += chunk.length;
-        if (size > limit)
-          throw new Error('请使用桌面 Chrome 保存超过 256 MiB 的备份。');
+        if (size > limit) throw new Error('请使用桌面 Chrome 保存超过 256 MiB 的备份。');
         chunks.push(chunk);
       },
     }),
@@ -81,8 +80,26 @@ async function destination(name: string): Promise<Destination | null> {
     },
   };
 }
-export async function exportLibrary(progress: (message: string) => void, signal: AbortSignal) {
-  const sink = await destination(`页间备份-${new Date().toISOString().slice(0, 10)}.zip`);
+function unchanged(file: LibraryBackup['files'][number], old?: LibraryBackup['files'][number]) {
+  return (
+    !!old &&
+    !!file.revision &&
+    old.revision === file.revision &&
+    old.size === file.size &&
+    old.key_id === file.key_id &&
+    old.mime === file.mime
+  );
+}
+
+export async function exportLibrary(
+  progress: (message: string) => void,
+  signal: AbortSignal,
+  base?: OpenBackup,
+) {
+  if (base?.incremental) throw new Error('请选择整库备份作为基准。');
+  const sink = await destination(
+    `页间${base ? '增量' : ''}备份-${new Date().toISOString().slice(0, 10)}.zip`,
+  );
   if (!sink) return false;
   let jobId = '';
   try {
@@ -95,9 +112,13 @@ export async function exportLibrary(progress: (message: string) => void, signal:
     );
     jobId = id;
     validateBackup(archive);
+    const previous = new Map(base?.archive.files.map((file) => [file.id, file]));
+    const changed = archive.files.filter((file) => !unchanged(file, previous.get(file.id)));
+    const manifest = JSON.stringify(base ? { ...archive, baseDigest: base.digest } : archive);
+    if (new Blob([manifest]).size > BACKUP_METADATA_LIMIT) throw new Error('备份清单超过 16 MiB。');
     if (
       sink.limit &&
-      archive.files.reduce((sum, file) => sum + file.size, 0) + BACKUP_METADATA_LIMIT > sink.limit
+      changed.reduce((sum, file) => sum + file.size, 0) + BACKUP_METADATA_LIMIT > sink.limit
     )
       throw new Error('此备份较大，请使用桌面 Chrome 保存。');
     const { ZipWriter } = await import('@zip.js/zip.js');
@@ -107,10 +128,10 @@ export async function exportLibrary(progress: (message: string) => void, signal:
       useWebWorkers: false,
       bufferedWrite: false,
     });
-    await zip.add('yejian.json', new Blob([JSON.stringify(archive)]).stream(), { signal });
-    for (const [index, file] of archive.files.entries()) {
+    await zip.add('yejian.json', new Blob([manifest]).stream(), { signal });
+    for (const [index, file] of changed.entries()) {
       signal.throwIfAborted();
-      progress(`正在备份 ${index + 1}/${archive.files.length}：${file.name}`);
+      progress(`正在备份 ${index + 1}/${changed.length}：${file.name}`);
       // As the snapshot named it, even if re-encrypted since (worker/backups.ts).
       const response = await fetch(`/api/backups/${id}/files/${encodeURIComponent(file.id)}`, {
         credentials: 'same-origin',
@@ -146,7 +167,9 @@ export async function exportLibrary(progress: (message: string) => void, signal:
 export interface OpenBackup {
   archive: LibraryBackup;
   entries: Map<string, FileEntry>;
-  reader: ZipReader<Blob>;
+  reader: { close(): Promise<unknown> };
+  digest: string;
+  incremental: boolean;
   key: string;
 }
 async function readEntry(entry: FileEntry, limit: number, signal?: AbortSignal) {
@@ -165,7 +188,7 @@ async function readEntry(entry: FileEntry, limit: number, signal?: AbortSignal) 
   if (size !== entry.uncompressedSize) throw new Error('备份文件内容不完整。');
   return new Blob(chunks);
 }
-export async function openBackup(file: File): Promise<OpenBackup> {
+async function readArchive(file: File) {
   const { ZipReader, BlobReader } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file), {
     useWebWorkers: false,
@@ -189,16 +212,59 @@ export async function openBackup(file: File): Promise<OpenBackup> {
     const manifest = entries.get('yejian.json');
     if (!manifest || manifest.uncompressedSize > BACKUP_METADATA_LIMIT)
       throw new Error('未找到有效的页间备份清单。');
-    const archive = validateBackup(
-      JSON.parse(await (await readEntry(manifest, BACKUP_METADATA_LIMIT)).text()),
-    );
-    if (entries.size !== archive.files.length + 1) throw new Error('备份文件数量与清单不符。');
-    for (const file of archive.files)
-      if (entries.get(`files/${file.id}`)?.uncompressedSize !== file.size)
-        throw new Error(`备份缺少或损坏：${file.name}`);
-    return { archive, entries, reader, key: crypto.randomUUID() };
+    const bytes = await (await readEntry(manifest, BACKUP_METADATA_LIMIT)).arrayBuffer();
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    const archive = validateBackup(parsed);
+    const baseDigest: unknown = parsed.baseDigest;
+    delete parsed.baseDigest;
+    if (
+      baseDigest !== undefined &&
+      (typeof baseDigest !== 'string' || !/^[a-f0-9]{64}$/.test(baseDigest))
+    )
+      throw new Error('增量备份的基准标识无效。');
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (n) =>
+      n.toString(16).padStart(2, '0'),
+    ).join('');
+    return { archive, entries, reader, digest, baseDigest };
   } catch (error) {
     await reader.close();
+    throw error;
+  }
+}
+
+export async function openBackup(file: File, companion?: File): Promise<OpenBackup> {
+  const archives = [await readArchive(file)];
+  const close = () => Promise.all(archives.map((item) => item.reader.close()));
+  try {
+    if (companion) archives.push(await readArchive(companion));
+    const base = archives.find((item) => !item.baseDigest);
+    const delta = archives.find((item) => item.baseDigest);
+    if (!base) throw new Error('请同时选择增量备份和对应的整库备份。');
+    if (companion && !delta) throw new Error('一次只能选择一份整库备份。');
+    if (delta && delta.baseDigest !== base.digest) throw new Error('增量备份与整库备份不匹配。');
+    const previous = new Map(base.archive.files.map((item) => [item.id, item]));
+    for (const item of [base, ...(delta ? [delta] : [])]) {
+      for (const f of item.archive.files) {
+        const path = 'files/' + f.id;
+        if (!item.entries.has(path) && item === delta && unchanged(f, previous.get(f.id)))
+          item.entries.set(path, base.entries.get(path)!);
+        if (item.entries.get(path)?.uncompressedSize !== f.size)
+          throw new Error(`备份缺少或损坏：${f.name}`);
+      }
+      if (item.entries.size !== item.archive.files.length + 1)
+        throw new Error('备份文件数量与清单不符。');
+    }
+    const selected = delta ?? base;
+    return {
+      archive: selected.archive,
+      entries: selected.entries,
+      reader: { close },
+      key: crypto.randomUUID(),
+      digest: selected.digest,
+      incremental: !!delta,
+    };
+  } catch (error) {
+    await close();
     throw error;
   }
 }

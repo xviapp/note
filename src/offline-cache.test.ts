@@ -156,6 +156,46 @@ describe('electronic book cache', () => {
     await (await import('./offline-cache')).clearPrivateCache();
   });
 
+  it('skips background completion when a book cannot fit beside pinned copies', async () => {
+    const cache = await load();
+    const limit = cache.cacheSnapshot().limit;
+    const source = { id: 'archive', name: 'book.htmlbook', mime: 'application/x-htmlbook', size: limit - 1024 };
+    const note = { id: 'reader', kind: 'folder', title: '书', revision: 1, attachments: [], content: '',
+      book: { id: 'reader', source } } as unknown as NoteDetail;
+    expect(cache.canCacheBook(note)).toBe(true);
+    const other = { ...note, id: 'other', book: undefined, content: 'x'.repeat(2048) };
+    await cache.rememberNote(other);
+    expect(cache.canCacheBook(note)).toBe(true);
+    await cache.rememberNote(other, true);
+    expect(cache.canCacheBook(note)).toBe(false);
+    expect(cache.canCacheBook({ ...note, book: { ...note.book!, source: { ...source, size: 3000000 } } })).toBe(true);
+  });
+
+  it('never treats preview blocks as a complete copy or carries them to a replacement', async () => {
+    const cache = await load();
+    const source = { id: 'html', name: 'book.htmlbook', mime: 'application/x-htmlbook', size: 3000000 };
+    const note = { id: 'reader', kind: 'folder', title: '书', revision: 1, attachments: [], content: '',
+      book: { id: 'reader', source } } as unknown as NoteDetail;
+    await cache.rememberNote(note);
+    const block = new NodeBlob(['abc']) as unknown as Blob;
+    await cache.rememberBookPreview(note.id, source, [[0,block]], cache.cacheEpoch());
+    await cache.rememberNote(note);
+    expect((await cache.cachedBookPreview(note.id, source))?.[0][1].size).toBe(3);
+    expect(await cache.cachedFile(source.id)).toBeNull();
+    expect(await cache.cachedBookPreview(note.id, { ...source, key_id: 'sealed' })).toBeUndefined();
+    await cache.rememberNote({ ...note, revision: 2, book: { ...note.book!, source: { ...source, id: 'new' } } });
+    expect(await cache.cachedBookPreview(note.id, source)).toBeUndefined();
+    expect(await cache.cachedBookPreview(note.id, { ...source, id: 'new' })).toBeUndefined();
+  });
+
+  it('rejects an incorrect content range even when the number of bytes matches', async () => {
+    const cache = await load();
+    const file = { id: 'html', name: 'book.htmlbook', mime: 'application/x-htmlbook', size: 20 };
+    const fetch = vi.fn(async () => new Response('abc', { status: 206, headers: { 'content-range': 'bytes 1-3/20' } }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(cache.bookRangeLoader(file, new AbortController().signal)(0,3)).rejects.toThrow('分段');
+  });
+
   it('defers the file until reading, then refreshes it automatically in a pinned book', async () => {
     // fake-indexeddb's structuredClone can copy a native Blob.
     const data = new NodeBlob(['%PDF-1.4'], { type: 'application/pdf' }) as unknown as Blob;

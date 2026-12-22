@@ -76,13 +76,13 @@ export async function createBackup(env: Env) {
       now + DAY,
     ),
     env.DB.prepare(
-      `INSERT INTO backup_files(job_id,source_id,blob_id,object_key) SELECT ?,id,id,object_key FROM blobs WHERE state='ready' AND NOT (${LIBRARY_UNREFERENCED})`,
+      `INSERT INTO backup_files(job_id,source_id,blob_id,object_key) SELECT ?,id,id,coalesce(shared_key,object_key) FROM blobs WHERE state='ready' AND NOT (${LIBRARY_UNREFERENCED})`,
     ).bind(id),
     ...tables.map(([table, columns]) =>
       env.DB.prepare(`SELECT ${columns.join(',')} FROM ${table}`),
     ),
     env.DB.prepare(
-      'SELECT b.id,b.name,b.mime,b.size,b.created_at,b.key_id FROM blobs b JOIN backup_files f ON f.blob_id=b.id WHERE f.job_id=? ORDER BY b.id',
+      'SELECT b.id,b.name,b.mime,b.size,b.created_at,b.key_id,b.object_key AS revision FROM blobs b JOIN backup_files f ON f.blob_id=b.id WHERE f.job_id=? ORDER BY b.id',
     ).bind(id),
   ]);
   const archive: LibraryBackup = {
@@ -105,14 +105,16 @@ export async function createBackup(env: Env) {
 // A file of an export as the snapshot named it: re-encryption meanwhile puts
 // new content under the same blob, and the archive must match its manifest.
 export async function backupFile(env: Env, jobId: string, sourceId: string) {
-  await job(env, jobId, 'export');
   const row = await env.DB.prepare(
-    `SELECT COALESCE(f.object_key,b.object_key) object_key,b.mime FROM backup_files f JOIN blobs b ON b.id=f.blob_id
-     WHERE f.job_id=? AND f.source_id=?`,
+    `SELECT coalesce(f.object_key,b.shared_key,b.object_key) object_key FROM backup_jobs j
+     LEFT JOIN backup_files f ON f.job_id=j.id AND f.source_id=?
+     LEFT JOIN blobs b ON b.id=f.blob_id
+     WHERE j.id=? AND j.kind='export' AND j.expires_at>?`,
   )
-    .bind(jobId, idValue(sourceId))
-    .first<{ object_key: string; mime: string }>();
-  if (!row) throw new AppError(404, '备份中没有此文件。');
+    .bind(idValue(sourceId), idValue(jobId), Date.now())
+    .first<{ object_key: string | null }>();
+  if (!row) throw new AppError(410, '备份任务已过期，请重新开始。');
+  if (!row.object_key) throw new AppError(404, '备份中没有此文件。');
   const object = await env.FILES.get(row.object_key);
   if (!object) throw new AppError(409, '文件已不可读取，请重新备份。');
   return new Response(object.body, {

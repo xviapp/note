@@ -525,7 +525,7 @@ function Notebook({
         return;
       }
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === '\\') {
-        if (!android && !document.querySelector('dialog[open]')) {
+        if (!android && !document.querySelector('dialog[open], .html-reader')) {
           event.preventDefault();
           if (window.matchMedia('(max-width: 760px)').matches) setMobileOpen((open) => !open);
           else updateSidebarCollapsed((collapsed) => !collapsed);
@@ -537,7 +537,7 @@ function Notebook({
         event.metaKey ||
         event.altKey ||
         typing(event.target) ||
-        document.querySelector('dialog[open]')
+        document.querySelector('dialog[open], .html-reader')
       )
         return;
       if (event.key === '/') {
@@ -715,7 +715,7 @@ function Notebook({
   useEffect(() => {
     if (!canImportFolders()) return;
     const files = (event: DragEvent) =>
-      !!event.dataTransfer?.types.includes('Files') && !document.querySelector('dialog[open]');
+      !!event.dataTransfer?.types.includes('Files') && !document.querySelector('dialog[open], .html-reader');
     const over = (event: DragEvent) => {
       if (!files(event)) return;
       event.preventDefault();

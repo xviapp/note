@@ -12,7 +12,7 @@ import {
   storePaper,
   storeText,
 } from './storage';
-import { bookFields, bookOf, insertBook, isDiscussion, pageInfo } from './books';
+import { bookFiles, bookFields, bookOf, insertBook, isDiscussion, pageInfo } from './books';
 import { FOLDER_ICON_MAX_BYTES, FOLDER_ICON_MIMES, isFolderEmoji } from '../shared/folder-icons';
 import {
   insertProject,
@@ -386,14 +386,10 @@ export async function createNode(
   // A book is a folder created together with its details.
   if (data.book !== undefined && (kind !== 'folder' || paper))
     throw new AppError(400, '只能新建文件夹形式的书籍。');
-  const book =
-    data.book === undefined
-      ? null
-      : bookFields(
-          data.book && typeof data.book === 'object' && !Array.isArray(data.book)
-            ? (data.book as Record<string, unknown>)
-            : {},
-        );
+  const bookData = data.book && typeof data.book === 'object' && !Array.isArray(data.book)
+    ? (data.book as Record<string, unknown>)
+    : {};
+  const book = data.book === undefined ? null : bookFields(bookData);
   const parent = data.parentId == null ? null : idValue(data.parentId);
   // The key the new node's content inherits.
   let scope: string | null = null;
@@ -466,7 +462,7 @@ export async function createNode(
       icon.fileId,
     ),
   ];
-  if (book) statements.push(insertBook(env, id, book));
+  if (book) statements.push(insertBook(env, id, book, await bookFiles(env, bookData, scope)));
   if (project) statements.push(...insertProject(env, id, now));
   if (journal) statements.push(...insertJournal(env, id));
   if (reference)

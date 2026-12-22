@@ -793,3 +793,12 @@ body:has(.android-shell .phone-bottom-nav) .collection-page,
     font-size: 18px;
   }
 }
+
+.settings-detail > .settings-section.resource-section > h2 {
+  display: flex;
+  margin: 0 0 14px;
+}
+.settings-detail > .settings-section + .resource-section {
+  margin-top: 22px;
+  padding-top: 20px;
+}

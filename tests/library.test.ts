@@ -862,6 +862,9 @@ describe('private library behavior', () => {
       headers: { cookie, range: 'bytes=3-8' },
     });
     expect(range.status).toBe(206);
+    expect((await request('/api/files/not-present')).status).toBe(404);
+    expect((await request('/api/files/not-present','GET',undefined,{anonymous:true})).status).toBe(401);
+    expect((await request('/api/files/' + asset.id,'HEAD')).headers.get('content-length')).toBe('20');
     expect(range.headers.get('content-range')).toBe('bytes 3-8/20');
     expect(new Uint8Array(await range.arrayBuffer())).toEqual(png.slice(3, 9));
     const anonymous = await SELF.fetch(`https://notes.test/api/files/${asset.id}`, {
@@ -950,4 +953,65 @@ describe('private library behavior', () => {
     ).rejects.toThrow('上传未完成');
     expect((await ok<StorageInfo>('/api/storage')).allocatedBytes).toBe(0);
   });
+});
+
+it('shares verified plain objects without coupling their lifetimes or trusting bad hashes', async () => {
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', png)), b => b.toString(16).padStart(2, '0')).join('');
+  const put = (name: string, checksum = hash) => uploadFile(bindings,
+    new Request(`https://notes.test/api/files?name=${name}.png&size=${png.length}`, {
+      method: 'POST', headers: { 'x-note-sha256': checksum }, body: png,
+    }));
+  const first = await put('first');
+  const second = await put('second');
+  expect(first.id).not.toBe(second.id);
+  expect(second.shared_key).toBe(first.object_key);
+  expect(await discardFile(bindings, first.id)).toBe(true);
+  await cleanup(bindings);
+  const result = await request('/api/files/' + second.id);
+  expect(new Uint8Array(await result.arrayBuffer())).toEqual(png);
+  await expect(put('invalid', '0'.repeat(64))).rejects.toThrow();
+  expect(await discardFile(bindings, second.id)).toBe(true);
+  await cleanup(bindings);
+  expect(await bindings.FILES.head(first.object_key)).toBeNull();
+});
+
+it('trims only reviewed history, protecting current and published versions even after preview', async () => {
+  let node = await create();
+  for (const content of ['one', 'two', 'three']) node = await save(node, content);
+  const preview = await ok<{ids:string[];bytes:number}>('/api/storage/history?keep=1');
+  expect(preview.ids).toHaveLength(2);
+  expect(preview.bytes).toBeGreaterThan(0);
+  await bindings.DB.prepare(`INSERT INTO blog_posts(node_id,version_id,slug,title,summary,files,published_at,updated_at)
+    VALUES(?,?,'p','p','','[]',1,1)`).bind(node.id,preview.ids[0]).run();
+  const action = {keep:1, ids: [...preview.ids, node.current_version_id]};
+  expect(await ok('/api/storage/history','DELETE', action)).toEqual({removed:1});
+  expect(await ok('/api/storage/history','DELETE', action)).toEqual({removed:0});
+  expect((await ok<{versions:VersionInfo[]}>(`/api/nodes/${node.id}/versions`)).versions).toHaveLength(3);
+  expect((await request('/api/storage/history?keep=-1')).status).toBe(400);
+  expect((await request('/api/storage/resources','GET',undefined,{anonymous:true})).status).toBe(401);
+  expect(await ok('/api/storage/resources')).toMatchObject({sharedBytes:0});
+});
+
+it('preserves shared content during object replacement and a concurrent export', async () => {
+  const { swapObject } = await import('../worker/encryption');
+  const { createBackup, backupFile, deleteBackup } = await import('../worker/backups');
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', png)), b => b.toString(16).padStart(2, '0')).join('');
+  const upload = () => uploadFile(bindings, new Request(`https://notes.test/api/files?name=x.png&size=${png.length}`, {
+    method: 'POST', headers: { 'x-note-sha256': digest }, body: png,
+  }));
+  const first = await upload(), second = await upload();
+  await create('image', '图', {fileId: second.id});
+  const {id} = await createBackup(bindings);
+  try {
+    for (const file of [first, second]) {
+      await swapObject(bindings, new Request('https://notes.test/', { method: 'POST', body: new Uint8Array([...png,1]) }), file, null);
+      await cleanup(bindings);
+      expect(new Uint8Array(await (await backupFile(bindings,id,second.id)).arrayBuffer())).toEqual(png);
+    }
+  } finally {
+    await deleteBackup(bindings,id);
+  }
+  await cleanup(bindings);
+  expect(await bindings.FILES.head(first.object_key)).toBeNull();
+  expect(new Uint8Array(await (await request('/api/files/' + second.id)).arrayBuffer())).toHaveLength(png.length+1);
 });

@@ -107,6 +107,7 @@ export const backupColumns = {
 export type BackupTable = keyof typeof backupColumns;
 export type BackupRow = Record<string, string | number | null>;
 export interface BackupFile {
+  revision?: string;
   id: string;
   name: string;
   mime: string;
@@ -177,13 +178,14 @@ export function validateBackup(input: unknown): LibraryBackup {
   }
   for (const file of data.files) {
     unique(file.id);
+    if (file.revision !== undefined && (typeof file.revision !== 'string' || file.revision.length > 256)) invalid('文件版本不正确。');
     if (file.key_id === undefined) file.key_id = null;
     if (file.key_id !== null && !keys.has(String(file.key_id))) invalid('文件的加密密钥缺失。');
     if (
       typeof file.name !== 'string' ||
       file.name.length > 200 ||
       typeof file.mime !== 'string' ||
-      !/^(text\/(plain|html)(; charset=utf-8)?|application\/(json(; charset=utf-8)?|pdf|epub\+zip|octet-stream)|image\/(png|jpeg|gif|webp|avif|svg\+xml))$/.test(
+      !/^(text\/(plain|html)(; charset=utf-8)?|application\/(json(; charset=utf-8)?|pdf|epub\+zip|x-htmlbook|octet-stream)|image\/(png|jpeg|gif|webp|avif|svg\+xml))$/.test(
         file.mime,
       ) ||
       !Number.isSafeInteger(file.size) ||

@@ -1,3 +1,4 @@
+import { rememberSettings } from '../assistant-cache';
 import { useEffect, useState } from 'react';
 import { QingliIcon } from './QingliIcon';
 import {
@@ -23,6 +24,7 @@ export function AiSettings({ confirm }: { confirm: Confirm }) {
     api<AssistantSettings>('/api/ai/settings')
       .then((value) => {
         if (live) {
+          rememberSettings(value);
           setSettings(value);
           setMaxTokens(value.maxTokens);
           setThinkingLevel(value.thinkingLevel ?? AI_DEFAULT_THINKING_LEVEL);
@@ -56,6 +58,7 @@ export function AiSettings({ confirm }: { confirm: Confirm }) {
             ? { ...(key.trim() ? { apiKey: key.trim() } : {}), maxTokens, thinkingLevel }
             : undefined,
         );
+        rememberSettings(saved);
         setSettings(saved);
         setMaxTokens(saved.maxTokens);
         setThinkingLevel(saved.thinkingLevel ?? AI_DEFAULT_THINKING_LEVEL);

@@ -5,6 +5,7 @@ import { addBookPage, pagePhoto } from '../books';
 import {
   BOOK_STATUS_LABELS,
   EPUB_MIME,
+  HTML_BOOK_MIME,
   type BookInfo,
   type BookStatus,
   type NoteDetail,
@@ -114,7 +115,7 @@ export function BookCard({
         {book.source && (
           <button className="button compact primary" onClick={onRead}>
             <BookOpen size={16} />
-            阅读{book.source.mime === EPUB_MIME ? ' EPUB' : ' PDF'}
+            阅读{book.source.mime === EPUB_MIME ? ' EPUB' : book.source.mime === HTML_BOOK_MIME ? ' HTML' : ' PDF'}
           </button>
         )}
         <button
@@ -462,7 +463,9 @@ export function BookForm({
       let savedSource = sourceId;
       if (sourceFile) {
         if (uploadedSource.current?.file !== sourceFile) {
-          const file = await upload(sourceFile, note.id);
+          const source = /\.(htmlbook|zip)$/i.test(sourceFile.name)
+            ? await (await import('../html-book')).singleBook(sourceFile) : sourceFile;
+          const file = await upload(source, note.id);
           uploadedSource.current = { file: sourceFile, id: file.id };
         }
         savedSource = uploadedSource.current.id;
@@ -507,7 +510,7 @@ export function BookForm({
         <div className="form-stack book-source-field">
           <label>
             电子书文件
-            <input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" disabled={busy}
+            <input type="file" accept=".pdf,.epub,.htmlbook,.zip,application/pdf,application/epub+zip" disabled={busy}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = '';

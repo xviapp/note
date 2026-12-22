@@ -1,3 +1,5 @@
+import { resetBookMetrics } from './book-metrics';
+import type { BookPreview } from './book-ranges';
 import type { AuthStatus, FileInfo, NoteDetail, NoteNode } from '../shared/types';
 import { FOLDER_ICON_MAX_BYTES } from '../shared/folder-icons';
 import { clearDrafts } from './note-drafts';
@@ -16,6 +18,7 @@ interface CachedNote {
   detail: NoteDetail;
   files: CachedFile[];
   fileIds: string[];
+  bookPreview?: BookPreview;
   complete: boolean;
   pinned: boolean;
   bytes: number;
@@ -38,6 +41,7 @@ interface CachedResponse {
   savedAt: number;
 }
 export interface CacheSummary {
+  bookSource?: boolean;
   node: NoteNode;
   complete: boolean;
   pinned: boolean;
@@ -225,6 +229,7 @@ async function refreshSnapshot() {
           } = detail;
           return {
             node,
+            bookSource: detail.book?.id === detail.id && !!detail.book?.source,
             complete: note.complete,
             pinned: note.pinned,
             bytes: note.bytes,
@@ -297,6 +302,90 @@ export function shareFileDownload(id: string, download: Promise<Blob>) {
 export async function fileBlob(id: string, options?: { cached?: boolean }): Promise<Blob> {
   return openBlob(await rawFile(id, options));
 }
+// Avoid downloading a whole archive that cannot survive the cache commit.
+// Other recent notes are evictable. Explicit offline copies are not.
+export function canCacheBook(note: NoteDetail) {
+  if (!snapshot.supported || snapshot.error) return false;
+  const reserved = snapshot.notes.reduce(
+    (sum, item) => sum + (item.pinned && item.node.id !== note.id ? item.bytes : 0),
+    0,
+  );
+  const required = noteFiles(note).reduce((sum, file) => sum + file.size, bytes(stored(note)));
+  return required + reserved <= readLimit();
+}
+
+// Partial ZIP blocks stay with the note for quota, eviction and sign-out.
+// They are never returned by cachedFile or counted as an offline copy.
+export async function cachedBookPreview(noteId: string, file: FileInfo) {
+  return transaction('readonly', async tx => {
+    const note = await request<CachedNote | undefined>(tx.objectStore('notes').get(noteId));
+    const source = note?.detail.book?.source;
+    return source?.id === file.id && !source.key_id && !file.key_id ? note?.bookPreview : undefined;
+  }).catch(() => undefined);
+}
+
+export async function rememberBookPreview(noteId: string, file: FileInfo, blocks: BookPreview, epoch: string) {
+  if (file.key_id || !blocks.length) return;
+  const saved = await transaction('readwrite', async tx => {
+    const store = tx.objectStore('notes');
+    const notes = await request<CachedNote[]>(store.getAll());
+    const note = notes.find(n => n.id === noteId);
+    const source = note?.detail.book?.source;
+    if (!note || note.complete || note.pinned || source?.id !== file.id || source.key_id || epoch !== cacheEpoch()) return;
+    const merged = new Map(note.bookPreview);
+    for (const [offset, blob] of blocks) merged.set(offset, blob);
+    blocks = [...merged];
+    const diff = previewBytes(blocks) - previewBytes(note.bookPreview);
+    if (!diff) return;
+    let total = notes.reduce((sum, n) => sum + n.bytes, diff);
+    if (total > readLimit()) {
+      const removable = notes.filter(n => !n.pinned && n.id !== noteId)
+        .sort((a,b) => a.accessedAt - b.accessedAt);
+      if (total - removable.reduce((sum,n) => sum + n.bytes, 0) > readLimit()) return;
+      for (const old of removable) {
+        if (total <= readLimit()) break;
+        store.delete(old.id);
+        total -= old.bytes;
+      }
+    }
+    note.bookPreview = blocks;
+    note.bytes += diff;
+    store.put(note);
+    return true;
+  });
+  if (saved) await changed();
+}
+
+function previewBytes(blocks: BookPreview = []) {
+  return blocks.reduce((sum, [,blob]) => sum + blob.size, 0);
+}
+
+// Ranges refer to the bytes of one immutable, unencrypted book. A changed
+// encryption state or a truncated response must never enter the offline cache.
+export function bookRangeLoader(file: FileInfo, lifetime: AbortSignal) {
+  const session = downloadController.signal;
+  return (start: number, end: number) => withRequestTimeout(30_000, async (signal) => {
+    session.throwIfAborted();
+    const response = await fetch('/api/files/' + encodeURIComponent(file.id), {
+      headers: { Range: `bytes=${start}-${end - 1}` },
+      credentials: 'same-origin', redirect: 'error', signal,
+    });
+    if (response.status === 401 && !session.aborted) {
+      await clearPrivateCache();
+      window.dispatchEvent(new Event('note:unauthenticated'));
+    }
+    if (file.key_id || response.headers.has('x-note-key') ||
+      (response.status !== 200 && (response.status !== 206 ||
+        response.headers.get('content-range') !== `bytes ${start}-${end - 1}/${file.size}`)))
+      throw new Error('无法分段读取书籍，请刷新后重试。');
+    const blob = await response.blob();
+    session.throwIfAborted();
+    if (blob.size !== (response.status === 200 ? file.size : end - start))
+      throw new Error('书籍分段下载不完整。');
+    return blob;
+  }, lifetime);
+}
+
 // A file as stored: what the offline cache keeps, sealed or not.
 export function rawFile(id: string, { cached = true } = {}): Promise<Blob> {
   // Removing an unrelated cached note must not abort the PDF currently opening.
@@ -491,6 +580,11 @@ async function commitNote(
       accessedAt: Date.now(),
       savedAt: Date.now(),
     };
+    const source = detail.book?.source;
+    if (!complete && source && !source.key_id && previous?.detail.book?.source?.id === source.id && previous.bookPreview) {
+      entry.bookPreview = previous.bookPreview;
+      entry.bytes += previewBytes(entry.bookPreview);
+    }
     const others = notes.filter((note) => note.id !== detail.id);
     let total = others.reduce((sum, note) => sum + note.bytes, entry.bytes);
     const removable = others
@@ -733,6 +827,7 @@ export async function clearRecentCache() {
   await changed();
 }
 export async function clearPrivateCache() {
+  resetBookMetrics();
   clearDrafts();
   if (!cacheEpoch().startsWith('signed-out:')) advanceEpoch('signed-out');
   else invalidateJobs(true);

@@ -1,3 +1,4 @@
+import { cachedSettings, conversationEpoch, recentConversation, rememberConversation, rememberSettings } from '../assistant-cache';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AI_QUOTE_LIMIT, type AssistantSettings, type ChatHistory, type ChatMessage, type ChatInput } from '../../shared/assistant';
 import type { NoteNode } from '../../shared/types';
@@ -59,9 +60,13 @@ export function useAssistantConversation(props: Options) {
       }
       if (!quiet) setError('');
       try {
+        const epoch = conversationEpoch();
         const history = await api<ChatHistory>(`${base}${before ? `?before=${before}` : ''}`);
         if (!mounted.current) return;
-        if (!before) fresh.current = true;
+        if (!before) {
+          fresh.current = true;
+          if (epoch === conversationEpoch()) rememberConversation(base, history);
+        }
         setMessages((old) =>
           before
             ? [
@@ -99,6 +104,14 @@ export function useAssistantConversation(props: Options) {
   }, []);
   useEffect(() => {
     if (!visible || abort.current) return;
+    const recent = draft ? undefined : recentConversation(base);
+    if (recent && !fresh.current) {
+      fresh.current = true;
+      setMessages(recent.messages);
+      setNextBefore(recent.nextBefore);
+      setRemoteBusy(false);
+      setLoading(false);
+    }
     // This device's last copy (the global conversation) shows while the server answers.
     if (!draft && !fresh.current)
       void Promise.all([cachedApi<ChatHistory>(base), cachedApi<AssistantSettings>('/api/ai/settings')]).then(
@@ -111,9 +124,16 @@ export function useAssistantConversation(props: Options) {
           setLoading(false);
         },
       );
-    void load();
+    if (!recent) void load();
+    const saved = cachedSettings();
+    if (saved) {
+      setSettings(saved);
+      return;
+    }
+    const epoch = conversationEpoch();
     api<AssistantSettings>('/api/ai/settings')
       .then((value) => {
+        if (epoch === conversationEpoch()) rememberSettings(value);
         if (mounted.current) setSettings(value);
       })
       .catch((e) => {
@@ -136,6 +156,7 @@ export function useAssistantConversation(props: Options) {
     return () => clearInterval(timer);
   }, [remoteBusy, sending, visible, load]);
   const send = async (continueFrom?: string, initial?: { content: string; quote?: string }) => {
+    rememberConversation(base);
     const text = initial ? initial.content : prompt.trim(),
       quoted = initial ? (initial.quote ?? '') : quote;
     if (abort.current || sending || remoteBusy || (!continueFrom && !text) || !settings?.configured)
@@ -292,6 +313,7 @@ export function useAssistantConversation(props: Options) {
     setExporting(message.id);
     setError('');
     try {
+      rememberConversation(base);
       const saved = await api<NoteNode>(`${base}/${message.id}/export`, 'POST', {});
       setMessages((old) =>
         old.map((m) => (m.id === message.id ? { ...m, exportedNodeId: saved.id } : m)),
@@ -314,6 +336,7 @@ export function useAssistantConversation(props: Options) {
   const clear = async () => {
     try {
       await api(base, 'DELETE');
+      rememberConversation(base);
       requestKey.current = null;
       setContextNotice('');
       await load();

@@ -121,10 +121,12 @@ export function BackupSettings({
             className="sr-only"
             aria-label="选择备份文件"
             type="file"
+            multiple
             accept=".zip,application/zip"
             disabled={busy || offline}
             onChange={(event) => {
-              const file = event.target.files?.[0];
+              const files = [...(event.target.files ?? [])];
+              const [file, companion] = files;
               event.target.value = '';
               if (!file) return;
               void perform(async () => {
@@ -133,17 +135,34 @@ export function BackupSettings({
                   await backup.reader.close();
                   await api(`/api/backups/${backup.key}`, 'DELETE').catch(() => {});
                 }
-                const next = await openBackup(file);
+                if (files.length > 2) throw new Error('请选择整库备份和一份增量备份。');
+                const next = await openBackup(file, companion);
                 setBackup(next);
                 setMessage('');
               });
             }}
           />
         </label>
+        {backup && !backup.incremental && (
+          <button
+            className="button"
+            disabled={busy || offline}
+            onClick={() => {
+              void perform(async (signal) => {
+                const saved = await exportLibrary(setMessage, signal, backup);
+                setMessage(saved ? '增量备份已保存，请保留对应的整库备份。' : '已取消。');
+              });
+            }}
+          >
+            导出增量备份
+          </button>
+        )}
       </div>
+      <p className="field-hint">导出增量时选择整库备份。恢复增量时同时选择两个文件。</p>
       {backup && (
         <div className="backup-preview">
           <p>
+            {backup.incremental ? '增量' : '整库'} ·{' '}
             {new Date(backup.archive.createdAt).toLocaleString('zh-CN')} ·{' '}
             {backup.archive.tables.nodes.length} 个节点 ·{' '}
             {formatBytes(backup.archive.files.reduce((sum, f) => sum + f.size, 0))}

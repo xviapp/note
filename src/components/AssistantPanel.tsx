@@ -89,7 +89,7 @@ export function AssistantPanel(props: Props) {
   const currentFile = props.fileNode ?? node;
   const scopeId = props.global ? GLOBAL_ASSISTANT_ID : node!.id;
   const [capturing, setCapturing] = useState(false),
-    [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null),
+    [canvas, setCanvas] = useState<HTMLCanvasElement | HTMLIFrameElement | null>(null),
     [copied, setCopied] = useState(''),
     [fileSource, setFileSource] = useState<AttachmentSource | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -160,6 +160,12 @@ export function AssistantPanel(props: Props) {
   }, [messages, visible, props.mode]);
 
   const capture = async () => {
+    const frame = props.readingRoot.current?.querySelector<HTMLIFrameElement>('iframe.html-book');
+    if (frame?.contentDocument && frame.getAttribute('aria-busy') !== 'true' && !frame.dataset.readerError) {
+      setError('');
+      setCanvas(frame);
+      return;
+    }
     setCapturing(true);
     setError('');
     try {
@@ -167,7 +173,7 @@ export function AssistantPanel(props: Props) {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       );
       const root = props.readingRoot.current?.querySelector<HTMLElement>(
-        '.pdf-scroll, .epub-scroll, .note-scroll',
+        '.pdf-scroll, .epub-scroll, .html-book, .note-scroll',
       );
       if (!root || root.getAttribute('aria-busy') === 'true' || root.dataset.readerError)
         throw new Error('阅读区尚未加载，请稍后截图。');
@@ -189,7 +195,7 @@ export function AssistantPanel(props: Props) {
         centered={props.centered}
         label={props.global ? '全局青藜' : '青藜'}
         visible={visible}
-        hidden={!props.enabled || capturing}
+        hidden={!props.enabled || capturing || canvas instanceof HTMLIFrameElement}
         busy={sending || remoteBusy}
         mode={props.mode}
         onModeChange={props.onModeChange}

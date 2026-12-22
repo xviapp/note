@@ -492,3 +492,20 @@ describe('books', () => {
     ).toBe(400);
   });
 });
+
+it('attaches a validated HTML source during creation and keeps it in backups', async () => {
+  const header = new Uint8Array(64);
+  header.set([80, 75, 3, 4]);
+  header[26] = 8;
+  header.set(new TextEncoder().encode('mimetypeapplication/x-htmlbook'), 30);
+  const source = await uploadFile('one.htmlbook', header);
+  const cover = await photo();
+  expect(source.mime).toBe('application/x-htmlbook');
+  const create = (sourceId: string) => ({ kind: 'folder', title: '力学', book: { sourceId, coverId: cover.id } });
+  expect((await request('/api/nodes', 'POST', create(cover.id))).status).toBe(400);
+  const book = await ok<NoteNode>('/api/nodes', 'POST', create(source.id));
+  const exported = await ok<{ archive: LibraryBackup }>('/api/backups', 'POST');
+  expect(validateBackup(exported.archive).tables.books).toEqual([
+    expect.objectContaining({ node_id: book.id, source_blob_id: source.id, cover_blob_id: cover.id }),
+  ]);
+});

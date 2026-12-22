@@ -1,3 +1,4 @@
+import { resourceUsage, refreshUsage, historyPreview, trimHistory } from './usage';
 import { assistantNode } from './assistant';
 import type { Env } from './types';
 import {
@@ -102,7 +103,7 @@ import {
 // leaves the blog when the encryption is set, but a file it links may belong
 // to another note. Every other change rebuilds the blog snapshot.
 const BLOG_UNAFFECTED =
-  /^\/api\/(?:auth|edit|search|files|clips|ai|tokens|backups|import|journals)\/|^\/api\/(?:files|clips|tokens|nodes|backups|books\/role-prompt)$|^\/api\/nodes\/[^/]+\/(?:content|annotations|translations|assistant|paper-translation|favorite|open|reading|insights|encryption\/fields|journal|project|project-status|book|pages|book-note|discussions|organize|versions)(?:\/|$)/;
+  /^\/api\/(?:auth|edit|search|files|clips|ai|tokens|backups|import|journals)\/|^\/api\/(?:storage\/history|files|clips|tokens|nodes|backups|books\/role-prompt)$|^\/api\/nodes\/[^/]+\/(?:content|annotations|translations|assistant|paper-translation|favorite|open|reading|insights|encryption\/fields|journal|project|project-status|book|pages|book-note|discussions|organize|versions)(?:\/|$)/;
 const logSnapshotFailure = (error: unknown) =>
   console.error('Blog snapshot failed', error instanceof Error ? error.message : String(error));
 const SEALED_OBJECT = /^\/api\/nodes\/[^/]+\/encryption\/objects\/([a-zA-Z0-9_-]+)$/;
@@ -128,7 +129,9 @@ const app = {
       enforceOrigin(request);
       const publicResponse = await publicAuth(request, env, url.pathname);
       if (publicResponse) return publicResponse;
-      const session = await requireSession(request, env);
+      const file = url.pathname.match(/^\/api\/files\/([a-zA-Z0-9_-]{1,80})$/);
+      const download = request.method === 'GET' || request.method === 'HEAD';
+      const session = await requireSession(request, env, download ? file?.[1] : undefined);
       requireTokenScope(session, request.method, url.pathname);
       const tokenResponse = await tokenRoutes(request, env, session, url.pathname);
       if (tokenResponse) return tokenResponse;
@@ -188,6 +191,11 @@ const app = {
         if (!['markdown', 'text'].includes(node.kind))
           throw new AppError(400, '这个节点没有可编辑的正文。');
         return json({ token: await editToken(env, session, nodeId) });
+      }
+      if (path === '/api/storage/resources' && method === 'GET') return json(await resourceUsage(env));
+      if (path === '/api/storage/history') {
+        if (method === 'GET') return json(await historyPreview(env, Number(url.searchParams.get('keep') ?? -1)));
+        if (method === 'DELETE') return json(await trimHistory(env, await body(request)));
       }
       if (path === '/api/storage' && method === 'GET') return json(await storageInfo(env));
       if (path === '/api/storage/usage' && method === 'GET') return json(await storageUsage(env));
@@ -259,9 +267,8 @@ const app = {
         const f = await uploadFile(env, request);
         return json({ id: f.id, name: f.name, mime: f.mime, size: f.size, key_id: f.key_id }, 201);
       }
-      const file = path.match(/^\/api\/files\/([a-zA-Z0-9_-]+)$/);
       if (file) {
-        if (method === 'GET' || method === 'HEAD') return await serveFile(env, request, file[1]);
+        if (download) return await serveFile(env, request, file[1], session.download);
         if (method === 'DELETE') {
           if (!(await discardFile(env, file[1])))
             throw new AppError(409, '文件仍被笔记或历史版本引用。');
@@ -478,6 +485,8 @@ export default {
   ): Promise<void> {
     // Use the scheduled slot, so delayed delivery still runs the intended maintenance.
     const slot = Math.floor(event.scheduledTime / (30 * 60_000));
+    if (env.CF_ANALYTICS_TOKEN && slot % 2 === 0)
+      execution.waitUntil(refreshUsage(env).catch(() => console.warn('Analytics refresh failed')));
     execution.waitUntil(
       cleanup(env, { files: slot % 12 === 0, idempotency: slot % 48 === 0 }).finally(() =>
         refreshBlog(env).catch(logSnapshotFailure),

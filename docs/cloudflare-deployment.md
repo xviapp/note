@@ -117,3 +117,17 @@ npm run reset-password -- --remote --url https://你的站点
 应用的 8 GB 上限不等于费用上限。账号内项目共享免费额度，大正文读写和批量清理可能超过免费 CPU 预算。DeepSeek 另按自己的 API Key 计费。
 
 额度与计费：[Workers](https://developers.cloudflare.com/workers/platform/limits/)、[D1](https://developers.cloudflare.com/d1/platform/pricing/)、[D1 限制](https://developers.cloudflare.com/d1/platform/limits/)、[R2](https://developers.cloudflare.com/r2/pricing/)。
+
+## 资源用量
+
+应用迁移完成后，在使用部署账号登录 Wrangler 的电脑上运行 `npm run metrics`。脚本从本机生产配置读取应用 Worker、D1 和 R2 的标识，查询 Cloudflare GraphQL，向生产 D1 写入一份用量快照。只查看数据可运行 `node scripts/cloud-usage.mjs`。脚本不会把部署凭据写入数据库或 Worker。
+
+「设置 → 资源用量」显示快照时间及 UTC 当日的请求、CPU 中位数、D1 读写行数、R2 操作次数和最近存储量。数据来自 Cloudflare 统计，可能有延迟或抽样，不作为账单。需要每小时同步时，在部署端用 `npm run cf -- secret put CF_ANALYTICS_TOKEN` 配置限定到该账号的只读分析令牌。先用 `npm run metrics` 初始化资源标识。现有半小时定时任务每隔一次刷新快照，失败时保留上次数据。不要使用 Wrangler 登录凭据作为 Worker 密钥。
+
+青藜 Token 按提供商返回的 usage 累计，未返回用量的请求不计。HTML 开卷命中指打开书包目录和清单时本机能满足读取，后续翻章和预读可继续下载。下载量及命中率只在本次应用运行内统计。
+
+## 文件与历史容量
+
+浏览器上传的普通未加密文件由 R2 校验 SHA-256。大小、类型、摘要相同的内容共用存储，文件编号和名称各自独立。加密内容、单独净化的 SVG、旧文件和未带校验值的上传不参与合并。配额仍按逻辑文件计算。临时重复对象和不再被任何副本引用的对象交给清理任务处理，导出中的备份保留所需对象。
+
+「设置 → 存储空间」可以按每篇需要保留的历史数量检查并手动清理，每批最多 100 个版本。确认时重新核对待删编号，保护当前版本、回收站和博客固定版本。预览大小包含重复引用，实际释放量取决于剩余引用和清理进度。默认保存策略仍是当前版本加最近 5 版。

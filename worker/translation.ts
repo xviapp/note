@@ -274,6 +274,7 @@ export async function translate(
         signal.throwIfAborted();
         let content = '';
         for await (const delta of deepseekReply(
+          env,
           apiKey,
           [
             {

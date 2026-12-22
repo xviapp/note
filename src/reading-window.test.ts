@@ -63,3 +63,15 @@ it('does not repeat an unchanged state', () => {
   });
   expect(apply.mock.calls.length).toBe(calls);
 });
+
+it('scrolls the full-page HTML book instead of the underlying note', () => {
+  setReadingWindowPreferences({ volumeKeys: true, keepAwake: false });
+  renderHook(() => useReadingWindow(true, false, true));
+  document.body.innerHTML = '<div class="note-scroll"></div><section class="html-reader"><iframe class="html-book"></iframe></section>';
+  const frame = document.querySelector('iframe')!;
+  const scrollBy = vi.fn();
+  Object.defineProperty(frame, 'contentWindow', { value: { scrollBy } });
+  Object.defineProperty(frame, 'clientHeight', { value: 800 });
+  window.dispatchEvent(new CustomEvent('note:volume-key', { detail: -1 }));
+  expect(scrollBy).toHaveBeenCalledWith({ top: -752, behavior: 'smooth' });
+});

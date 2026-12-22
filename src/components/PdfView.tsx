@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { boundZoom, savedPdfZoom, usePdfGestures, type ZoomPoint } from '../pdf-gestures';
+import { usePageSwipe } from '../use-page-swipe';
 import { openPdf } from '../pdf-document';
 import { ChevronLeft, ChevronRight, Minus, Plus, Download, List, X } from 'lucide-react';
 import { fileUrl } from '../api';
@@ -41,6 +42,7 @@ function pageAt(boxes: PageBox[], top: number) {
 export default function PdfView({
   fileId,
   initialPosition = {},
+  paged = false,
   onPosition,
   selectionOwner,
   sourceLocation,
@@ -50,6 +52,7 @@ export default function PdfView({
 }: {
   fileId: string;
   initialPosition?: ReadingPosition;
+  paged?: boolean;
   onPosition?: (position: Position) => void;
   selectionOwner?: string;
   sourceLocation?: PdfSourceLocation | null;
@@ -174,20 +177,26 @@ export default function PdfView({
   }, [outlineOpen]);
 
   const gap = viewport.width <= 600 ? 12 : 24;
-  const width = Math.max(1, viewport.width - 2 * gap) * zoom;
+  const activePage = paged ? page : 0;
+  const aspect = aspects.get(page) ?? document?.aspect ?? 1;
+  const availableWidth = viewport.width - 2 * gap;
+  const availableHeight = viewport.height - 2 * gap;
+  const width = Math.max(1, paged ? Math.min(availableWidth, availableHeight / aspect) : availableWidth) * zoom;
   const layout = useMemo(() => {
     if (!document || !viewport.width || !viewport.height) return null;
     let top = gap;
     const boxes = Array.from({ length: document.pdf.numPages }, (_, index) => {
       const height = width * (aspects.get(index + 1) ?? document.aspect);
-      const box = { top, height };
+      const box = { top: paged ? Math.max(gap, (viewport.height - height) / 2) : top, height };
       top += height + gap;
       return box;
     });
-    // Leave room to align the last page at the top even when it is landscape.
-    const height = Math.max(top, boxes.at(-1)!.top - gap + viewport.height);
+    // A paged PDF only scrolls within its current page when zoomed.
+    const height = paged
+      ? Math.max(viewport.height, (boxes[activePage - 1]?.height ?? 0) + gap * 2)
+      : Math.max(top, boxes.at(-1)!.top - gap + viewport.height);
     return { boxes, height };
-  }, [document, aspects, width, gap, viewport.width, viewport.height]);
+  }, [document, aspects, width, gap, viewport.width, viewport.height, paged, activePage]);
 
   const changeZoom = (value: number, point?: ZoomPoint, target?: ZoomPoint) => {
     const area = scroll.current;
@@ -195,7 +204,7 @@ export default function PdfView({
     if (!layout || !area || Math.abs(next - zoom) < 0.001) return;
     if (point) {
       const at = point;
-      const index = pageAt(layout.boxes, area.scrollTop + at.y);
+      const index = paged ? position.current.page - 1 : pageAt(layout.boxes, area.scrollTop + at.y);
       const box = layout.boxes[index];
       const left = (Math.max(viewport.width, width + gap * 2) - width) / 2;
       zoomAnchor.current = {
@@ -230,7 +239,7 @@ export default function PdfView({
       scroll.current.scrollTop = box.top + zoomPoint.ratio * box.height - zoomPoint.point.y;
       const left = (Math.max(viewport.width, width + gap * 2) - width) / 2;
       scroll.current.scrollLeft = left + zoomPoint.x * width - zoomPoint.point.x;
-      const index = pageAt(layout.boxes, scroll.current.scrollTop + gap);
+      const index = paged ? position.current.page - 1 : pageAt(layout.boxes, scroll.current.scrollTop + gap);
       position.current = {
         page: index + 1,
         pageRatio: Math.max(
@@ -245,13 +254,14 @@ export default function PdfView({
     }
     const anchor = position.current;
     const box = layout.boxes[anchor.page - 1];
+    if (!box) return;
     scroll.current.scrollTop = box.top - gap + anchor.pageRatio * box.height;
     programmedScroll.current = scroll.current.scrollTop;
     setScrollTop(scroll.current.scrollTop);
     syncPage(anchor.page);
     // Re-anchor only when the layout is recomputed; width and viewport feed into it.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, gap]);
+  }, [layout, gap, paged]);
 
   const measure = useCallback((number: number, aspect: number) => {
     setAspects((previous) => {
@@ -299,7 +309,7 @@ export default function PdfView({
     )
       return;
     programmedScroll.current = null;
-    const index = pageAt(layout.boxes, area.scrollTop + gap);
+    const index = paged ? position.current.page - 1 : pageAt(layout.boxes, area.scrollTop + gap);
     const box = layout.boxes[index];
     const next = {
       page: index + 1,
@@ -318,14 +328,24 @@ export default function PdfView({
   const move = (value: number, pageRatio = 0) => {
     if (!document || !layout || !scroll.current) return;
     const next = Math.max(1, Math.min(document.pdf.numPages, Math.trunc(value) || 1));
+    const changesPage = next !== position.current.page;
     position.current = { page: next, pageRatio };
-    scroll.current.scrollTop =
-      layout.boxes[next - 1].top - gap + pageRatio * layout.boxes[next - 1].height;
-    programmedScroll.current = scroll.current.scrollTop;
-    setScrollTop(scroll.current.scrollTop);
+    if (paged && changesPage) {
+      scroll.current.scrollLeft = 0;
+    } else {
+      scroll.current.scrollTop =
+        layout.boxes[next - 1].top - gap + pageRatio * layout.boxes[next - 1].height;
+      programmedScroll.current = scroll.current.scrollTop;
+      setScrollTop(scroll.current.scrollTop);
+    }
     syncPage(next);
     onPositionRef.current?.(position.current);
   };
+
+  usePageSwipe(scroll, paged && !outlineOpen, (direction) => {
+    const next = position.current.page + direction;
+    if (document && next >= 1 && next <= document.pdf.numPages) move(next);
+  }, true);
 
   const commitPage = () => {
     if (Number(pageInput) !== page) move(Number(pageInput));
@@ -377,8 +397,9 @@ export default function PdfView({
     if (found) onAnnotation(found);
   };
   // Only keep the visible pages and one viewport on either side in memory.
-  const start = layout ? pageAt(layout.boxes, Math.max(0, scrollTop - viewport.height)) : 0;
-  const end = layout ? pageAt(layout.boxes, scrollTop + 2 * viewport.height) : 0;
+  const start = paged ? page - 1 : layout ? pageAt(layout.boxes, Math.max(0, scrollTop - viewport.height)) : 0;
+  const end = paged ? start : layout ? pageAt(layout.boxes, scrollTop + 2 * viewport.height) : 0;
+  const fitLabel = paged ? '适应页面' : '适应宽度';
 
   return (
     <div
@@ -444,8 +465,8 @@ export default function PdfView({
         </button>
         <button
           className="pdf-fit-button"
-          aria-label="PDF 适应宽度"
-          title="适应宽度"
+          aria-label={`PDF ${fitLabel}`}
+          title={fitLabel}
           disabled={!layout}
           onClick={() => changeZoom(1)}
         >
@@ -489,7 +510,7 @@ export default function PdfView({
       )}
       <div className="pdf-body">
         <div
-          className="pdf-scroll"
+          className={`pdf-scroll${paged && width + gap * 2 <= viewport.width + 1 ? ' is-swipeable' : ''}`}
           ref={scroll}
           tabIndex={0}
           aria-label="PDF 阅读区"

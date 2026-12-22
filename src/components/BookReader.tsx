@@ -1,17 +1,20 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { Maximize2, Minimize2, ScanLine, X } from 'lucide-react';
-import type { FileInfo, NoteDetail, ReadingPosition } from '../../shared/types';
+import { HTML_BOOK_MIME, type FileInfo, type NoteDetail, type ReadingPosition } from '../../shared/types';
 import { captureReading, cropScreenshot } from '../capture';
 import { useAssistantHost } from '../assistant-host';
 import { SelectionToolbar } from './SelectionToolbar';
 import { Spinner } from './Primitives';
 import './book-reader.css';
 
+const HtmlBookView = lazy(() => import('./HtmlBookView'));
 const PdfView = lazy(() => import('./PdfView'));
 const EpubView = lazy(() => import('./EpubView'));
+const phoneReader = () => matchMedia('(max-width: 760px), (pointer: coarse) and (max-width: 950px)');
 
 export default function BookReader({
-  note, file, readingRoot, assistantOpen, onCloseAssistant, onClose, onQuote, onScreen, onSelection,
+  note, file, readingRoot, assistantOpen, onCloseAssistant, onClose, onQuote, onScreen, onSelection, onNavigate,
 }: {
   note: NoteDetail;
   file: FileInfo;
@@ -21,13 +24,22 @@ export default function BookReader({
   onClose: () => void;
   onQuote: (text: string) => string | undefined;
   onScreen: (image: string) => string | undefined;
+  onNavigate: (id: string) => void;
   onSelection: (text: string) => void;
 }) {
+  const html = file.mime === HTML_BOOK_MIME;
+  const page = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const owner = `book-reader-${note.id}`;
+  const [phone, setPhone] = useState(() => phoneReader().matches);
+  const [immersive, setImmersive] = useState(false);
   const [maximized, setMaximized] = useState(false);
-  const sizeLabel = maximized ? '还原阅读窗口' : '最大化阅读窗口';
+  const clean = phone && immersive;
+  const sizeLabel = phone
+    ? clean ? '退出全屏阅读' : '全屏阅读'
+    : maximized ? '还原阅读窗口' : '最大化阅读窗口';
+  const sizeIcon = phone ? clean : maximized;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const positionKey = `book-source-position:${file.id}`;
@@ -40,8 +52,8 @@ export default function BookReader({
   });
   const position = useRef<ReadingPosition | null>(null);
   useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
+    const element = dialog.current;
+    element?.showModal();
     const savePosition = () => {
       if (!position.current) return;
       try {
@@ -52,12 +64,34 @@ export default function BookReader({
     };
     window.addEventListener('pagehide', savePosition);
     return () => {
-      element.close();
+      element?.close();
       window.removeEventListener('pagehide', savePosition);
       savePosition();
     };
   }, [positionKey]);
-  useAssistantHost(dialog);
+  useAssistantHost(html ? page : dialog);
+  useEffect(() => {
+    if (!html) return;
+    const previous = document.activeElement;
+    const shell = document.querySelector<HTMLElement>('.app-shell');
+    const wasInert = shell?.inert;
+    if (shell) shell.inert = true;
+    page.current?.focus({ preventScroll: true });
+    return () => {
+      if (shell) shell.inert = !!wasInert;
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    };
+  }, [html]);
+  useEffect(() => {
+    const query = phoneReader();
+    const sync = () => {
+      setPhone(query.matches);
+      if (!query.matches) setImmersive(false);
+    };
+    query.addEventListener('change', sync);
+    sync();
+    return () => query.removeEventListener('change', sync);
+  }, []);
 
   const capture = async () => {
     const area = readingRoot.current?.querySelector<HTMLElement>('.pdf-scroll, .epub-scroll');
@@ -80,24 +114,59 @@ export default function BookReader({
     }
   };
 
+  if (html) {
+    const back = () => assistantOpen ? onCloseAssistant() : onClose();
+    return createPortal(
+      <section
+        ref={page}
+        tabIndex={-1}
+        aria-label={note.title}
+        className="html-reader"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.defaultPrevented) {
+            event.preventDefault();
+            back();
+          }
+        }}
+      >
+        <div className="book-reader-content" ref={readingRoot}>
+          <Suspense fallback={<Spinner label="正在打开电子书…" />}>
+            <HtmlBookView file={file} note={note} initial={initial} onNavigate={onNavigate}
+              onBack={back} onClose={onClose} onQuote={onQuote} onSelection={onSelection}
+              onPosition={(next) => { position.current = next; }} />
+          </Suspense>
+        </div>
+      </section>,
+      document.body,
+    );
+  }
+
   return (
     <dialog
       ref={dialog}
       aria-labelledby={heading}
-      className={`modal modal-wide book-reader${maximized ? ' is-maximized' : ''}`}
+      className={`modal modal-wide book-reader${maximized ? ' is-maximized' : ''}${clean ? ' is-immersive' : ''}`}
       onCancel={(event) => {
         event.preventDefault();
         if (assistantOpen) onCloseAssistant();
-        else if (maximized) setMaximized(false);
+        else if (clean) setImmersive(false);
+        else if (!phone && maximized) setMaximized(false);
         else onClose();
       }}
     >
       <header className="modal-heading">
         <h2 id={heading}>{note.title}</h2>
         <div className="modal-heading-actions">
-          <button type="button" className="button compact" disabled={busy} onClick={() => void capture()}>
+          <button
+            type="button"
+            className="button compact book-reader-capture"
+            aria-label={busy ? '正在截图…' : '就当前屏幕问青藜'}
+            title="就当前屏幕问青藜"
+            disabled={busy}
+            onClick={() => void capture()}
+          >
             <ScanLine size={16} />
-            {busy ? '正在截图…' : '就当前屏幕问青藜'}
+            <span>{busy ? '正在截图…' : '就当前屏幕问青藜'}</span>
           </button>
           <button
             type="button"
@@ -105,9 +174,9 @@ export default function BookReader({
             aria-label={sizeLabel}
             title={sizeLabel}
             disabled={busy}
-            onClick={() => setMaximized((value) => !value)}
+            onClick={() => phone ? setImmersive((value) => !value) : setMaximized((value) => !value)}
           >
-            {maximized ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            {sizeIcon ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
           </button>
           <button type="button" className="icon-button" aria-label="退出阅读" onClick={onClose}>
             <X size={20} />
@@ -118,10 +187,10 @@ export default function BookReader({
       <div className="book-reader-content" ref={readingRoot}>
         <Suspense fallback={<Spinner label="正在打开电子书…" />}>
           {file.mime === 'application/pdf' ? (
-            <PdfView fileId={file.id} cacheNote={note} initialPosition={initial} selectionOwner={owner}
+            <PdfView fileId={file.id} cacheNote={note} initialPosition={initial} paged={phone} selectionOwner={owner}
               onPosition={(next) => { position.current = next; }} />
           ) : (
-            <EpubView file={file} note={note} owner={owner} initial={initial}
+            <EpubView file={file} note={note} owner={owner} initial={initial} paged={phone}
               onPosition={(next) => { position.current = next; }} />
           )}
         </Suspense>

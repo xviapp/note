@@ -10,6 +10,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "book:pack": "python3 scripts/pack-books.py",
     "dev": "node scripts/dev.mjs",
     "dev:ui": "vite --host 127.0.0.1",
     "dev:worker": "wrangler dev --port 8787",
@@ -43,6 +44,7 @@
     "android:release": "npm run build:android && node scripts/android.mjs assembleRelease",
     "android:publish": "node scripts/android-publish.mjs",
     "cf": "node scripts/cloudflare.mjs",
+    "metrics": "node scripts/cloud-usage.mjs --save",
     "xvi": "node --experimental-strip-types --disable-warning=ExperimentalWarning cli/xvi.ts"
   },
   "dependencies": {

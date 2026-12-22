@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { cropScreenshot } from '../capture';
+import { captureReading, cropScreenshot } from '../capture';
 import { Modal } from './Primitives';
 
 type Area = { x: number; y: number; width: number; height: number };
@@ -8,7 +8,7 @@ export function ScreenshotCrop({
   onDone,
   onClose,
 }: {
-  canvas: HTMLCanvasElement;
+  canvas: HTMLCanvasElement | HTMLIFrameElement;
   onDone: (image: string) => void;
   onClose: () => void;
 }) {
@@ -16,8 +16,16 @@ export function ScreenshotCrop({
     start = useRef<{ x: number; y: number } | null>(null);
   const [area, setArea] = useState<Area | null>(null),
     [error, setError] = useState('');
-  const [url] = useState(() => canvas.toDataURL('image/png'));
+  const live = canvas instanceof HTMLIFrameElement;
+  const [busy, setBusy] = useState(false);
+  const [url] = useState(() => (live ? '' : canvas.toDataURL('image/png')));
+  const cancelled = useRef(false);
+  const close = () => {
+    cancelled.current = true;
+    onClose();
+  };
   useEffect(() => {
+    cancelled.current = false;
     let previous = '';
     const observer = new ResizeObserver(([entry]) => {
       const size = `${entry.contentRect.width}:${entry.contentRect.height}`;
@@ -25,7 +33,10 @@ export function ScreenshotCrop({
       previous = size;
     });
     observer.observe(stage.current!);
-    return () => observer.disconnect();
+    return () => {
+      cancelled.current = true;
+      observer.disconnect();
+    };
   }, []);
   const point = (event: PointerEvent<HTMLDivElement>) => {
     const rect = stage.current!.getBoundingClientRect();
@@ -35,13 +46,18 @@ export function ScreenshotCrop({
     };
   };
   return (
-    <Modal title="框选截图" wide className="capture-modal" onClose={onClose}>
+    <Modal
+      title="框选截图"
+      wide
+      className={live ? 'capture-modal live-crop' : 'capture-modal'}
+      onClose={close}
+    >
       <div
         className="capture-stage"
         ref={stage}
         aria-label="拖动选择截图区域"
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (busy || e.button !== 0) return;
           e.preventDefault();
           stage.current!.setPointerCapture(e.pointerId);
           start.current = point(e);
@@ -65,7 +81,7 @@ export function ScreenshotCrop({
           start.current = null;
         }}
       >
-        <img src={url} alt="当前阅读区截图" draggable={false} />
+        {!live && <img src={url} alt="当前阅读区截图" draggable={false} />}
         {area && (
           <div
             className="capture-box"
@@ -73,14 +89,15 @@ export function ScreenshotCrop({
           />
         )}
       </div>
-      <p className="field-hint">拖动框选要提问的内容。</p>
-      {error && (
-        <p className="inline-error" role="alert">
-          {error}
-        </p>
-      )}
+
       <div className="dialog-actions">
+        {error && (
+          <p className="inline-error" role="alert">
+            {error}
+          </p>
+        )}
         <button
+          disabled={busy}
           className="button"
           onClick={() => {
             const rect = stage.current!.getBoundingClientRect();
@@ -91,17 +108,40 @@ export function ScreenshotCrop({
         </button>
         <button
           className="button primary"
-          disabled={!area || area.width < 8 || area.height < 8}
-          onClick={() => {
+          disabled={busy || !area || area.width < 8 || area.height < 8}
+          onClick={async () => {
+            if (!area) return;
+            setBusy(true);
             try {
               const rect = stage.current!.getBoundingClientRect();
-              onDone(cropScreenshot(canvas, area!, rect.width, rect.height));
+              if (live) {
+                if (!canvas.isConnected || !canvas.contentDocument)
+                  throw new Error('阅读区已关闭。');
+                const sx = canvas.clientWidth / rect.width,
+                  sy = canvas.clientHeight / rect.height;
+                const image = await captureReading(canvas, {
+                  x: area.x * sx,
+                  y: area.y * sy,
+                  width: area.width * sx,
+                  height: area.height * sy,
+                });
+                if (!cancelled.current)
+                  onDone(
+                    cropScreenshot(
+                      image,
+                      { x: 0, y: 0, width: image.width, height: image.height },
+                      image.width,
+                      image.height,
+                    ),
+                  );
+              } else onDone(cropScreenshot(canvas, area, rect.width, rect.height));
             } catch (e) {
+              setBusy(false);
               setError(e instanceof Error ? e.message : '截图失败，请重新框选。');
             }
           }}
         >
-          采用截图
+          {busy ? '正在截图…' : '采用截图'}
         </button>
       </div>
     </Modal>

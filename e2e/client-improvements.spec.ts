@@ -642,6 +642,22 @@ test('exports a checked ZIP and restores it alongside existing notes', async ({ 
   await expect(page.getByRole('button', { name: '恢复到新目录', exact: true })).toHaveCount(0);
   await expect(page.getByLabel('选择备份文件', { exact: true })).toBeEnabled();
   await page.getByLabel('选择备份文件', { exact: true }).setInputFiles(archivePath);
+  const added = await page.request.post('/api/nodes', {
+    headers, data: { kind: 'markdown', title: '增量正文', content: '新增文件' },
+  });
+  expect(added.ok()).toBe(true);
+  const deltaDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出增量备份' }).click();
+  const deltaPath = `.wrangler/client-delta-${info.project.name}.zip`;
+  await (await deltaDownload).saveAs(deltaPath);
+  const delta = new ZipReader(new BlobReader(new Blob([await readFile(deltaPath)])), { useWebWorkers: false });
+  expect((await delta.getEntries()).filter(entry => entry.filename.startsWith('files/'))).toHaveLength(1);
+  await delta.close();
+  const picker = page.getByLabel('选择备份文件', { exact: true });
+  await picker.setInputFiles(deltaPath);
+  await expect(page.getByText('请同时选择增量备份和对应的整库备份。')).toBeVisible();
+  await picker.setInputFiles([deltaPath, archivePath]);
+  await expect(page.locator('.backup-preview')).toContainText('增量');
   await page.getByRole('button', { name: '恢复到新目录', exact: true }).click();
   await page
     .getByRole('dialog', { name: '恢复这份备份？' })
@@ -704,4 +720,28 @@ test('an arXiv paper with many images keeps importing over continuations and res
   await expect(form).toHaveCount(0);
   expect(continuations).toEqual(['step-1', 'step-2', 'step-2']);
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+});
+
+test('reviews usage and history without deleting current versions', async ({page}, info) => {
+  await login(page);
+  await page.route('**/api/storage/resources', route => route.fulfill({json:{
+    cloud: {at:Date.now(),requests:1250,cpuP50:2100,rowsRead:125000,rowsWritten:1600,
+      operations:751,storage:931000000},
+    input:1200,output:400,sharedBytes:3100000,
+  }}));
+  for (const section of ['resources','storage','backup']) {
+    await page.goto('/settings/' + section);
+    const content = page.locator('.settings-detail');
+    await expect(content).toBeVisible();
+    if (section === 'resources') await expect(content).toContainText('2.10 ms');
+    if (section === 'storage') {
+      await page.getByRole('button', {name:'检查可清理版本'}).click();
+      await expect(content).toContainText('没有可清理的版本。');
+    }
+    for (const theme of ['light','dark','starry']) {
+      await page.evaluate(value => {document.documentElement.dataset.theme = value;},theme);
+      expect(await content.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(2);
+      await page.screenshot({path:info.outputPath(section+'-'+theme+'.png')});
+    }
+  }
 });

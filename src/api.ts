@@ -503,13 +503,15 @@ export async function upload(file: File, scope?: string | null): Promise<FileInf
     const { bytes, mime } = await plainUpload(file);
     return uploadSealed(bytes, file.name, mime, keyId);
   }
+  const checksum = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())),
+    byte => byte.toString(16).padStart(2, '0')).join('');
   const response = await uploadRequest(
     `/api/files?name=${encodeURIComponent(file.name)}&size=${file.size}`,
-    file,
+    file, undefined, checksum,
   );
   return parse<FileInfo>(response);
 }
-export async function uploadRequest(path: string, body: BodyInit, signal?: AbortSignal) {
+export async function uploadRequest(path: string, body: BodyInit, signal?: AbortSignal, checksum?: string) {
   signal?.throwIfAborted();
   await proxyReady();
   const controller = new AbortController();
@@ -520,6 +522,7 @@ export async function uploadRequest(path: string, body: BodyInit, signal?: Abort
   try {
     return await fetch(path, {
       method: 'POST', credentials: 'same-origin', body,
+      headers: checksum ? { 'x-note-sha256': checksum } : undefined,
       signal: controller.signal,
     });
   } catch (error) {

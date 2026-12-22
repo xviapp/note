@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useRef, useState, type FormEvent } from 'react';
 import { api, upload } from '../api';
 import { importPaper } from '../arxiv-import';
 import {
@@ -17,6 +17,7 @@ import { isFolderEmoji } from '../../shared/folder-icons';
 import { NodePicker } from './Tree';
 import { canImportFolders } from '../vault-import';
 
+const BookImport = lazy(() => import('./BookImport'));
 const commonTypes: NoteVariant[] = ['markdown', 'folder', 'paper', 'book'];
 const choices = [
   ...commonTypes.map((variant) => NOTE_TYPES[variant]),
@@ -51,6 +52,7 @@ export function NodeForm({
   );
   const [title, setTitle] = useState(node?.title || existingFile?.name || ''),
     [url, setUrl] = useState(node?.url || '');
+  const [importBook, setImportBook] = useState(false);
   const [moreTypes, setMoreTypes] = useState(false);
   const [reference, setReference] = useState<{ id: string; title: string } | null>(null);
   const [file, setFile] = useState<File | null>(null),
@@ -191,6 +193,7 @@ export function NodeForm({
       setBusy(false);
     }
   }
+  if (importBook) return <Suspense fallback={null}><BookImport parent={parent} onSaved={onSaved} onClose={onClose} /></Suspense>;
   return (
     <Modal
       title={
@@ -227,6 +230,9 @@ export function NodeForm({
             <button type="button" className="text-button kind-more" aria-expanded={moreTypes}
               disabled={working} onClick={() => setMoreTypes((value) => !value)}>
               {moreTypes ? '收起其他类型' : '更多类型'}
+            </button>
+            <button type="button" className="text-button kind-more" disabled={working || !!uploaded.current} onClick={() => setImportBook(true)}>
+              导入书籍…
             </button>
             {onImport && canImportFolders() && (
               <button type="button" className="text-button kind-more" disabled={working} onClick={onImport}>

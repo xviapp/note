@@ -1,5 +1,6 @@
 import {
   Archive,
+  ChartNoAxesColumn,
   ChevronRight,
   Download,
   Globe,
@@ -36,6 +37,7 @@ const groups = [
       { key: 'outbox', icon: UploadCloud },
       { key: 'backup', icon: Archive },
       { key: 'storage', icon: HardDrive },
+      { key: 'resources', icon: ChartNoAxesColumn },
       { key: 'encryption', icon: LockKeyhole },
     ],
   },

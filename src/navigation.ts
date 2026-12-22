@@ -12,6 +12,7 @@ export const settingsTitles = {
   sent: '已发送',
   backup: '备份与恢复',
   storage: '存储空间',
+  resources: '资源用量',
   encryption: '本地加密',
   account: '密码与设备',
   about: '关于页间',

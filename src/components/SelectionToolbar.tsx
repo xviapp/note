@@ -85,8 +85,14 @@ function readSelection(owner: string): SelectedText | null {
     (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight),
     bounds?.bottom ?? Infinity,
   );
+  const left = Math.max(viewport?.offsetLeft ?? 0, bounds?.left ?? 0);
+  const right = Math.min(
+    (viewport?.offsetLeft ?? 0) + (viewport?.width ?? innerWidth),
+    bounds?.right ?? Infinity,
+  );
   const rects = Array.from(range.getClientRects()).filter(
-    (rect) => rect.width > 0 && rect.height > 0 && rect.bottom > top && rect.top < bottom,
+    (rect) => rect.width > 0 && rect.height > 0 &&
+      rect.bottom > top && rect.top < bottom && rect.right > left && rect.left < right,
   );
   if (!rects.length) return null;
   return {

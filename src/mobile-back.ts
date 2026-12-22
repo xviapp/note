@@ -30,5 +30,10 @@ export function dismissReadingOverlay(): boolean {
     );
     return true;
   }
+  const readerBack = document.querySelector<HTMLButtonElement>('.html-reader-back');
+  if (readerBack) {
+    readerBack.click();
+    return true;
+  }
   return false;
 }

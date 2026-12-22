@@ -173,6 +173,7 @@ export interface ProviderMessage {
     string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
 }
 export async function* deepseekReply(
+  env: Env,
   key: string,
   messages: ProviderMessage[],
   signal: AbortSignal,
@@ -186,12 +187,14 @@ export async function* deepseekReply(
     model: AI_MODEL,
     messages,
     stream: true,
+    stream_options: { include_usage: true },
     max_tokens: maxTokens,
     thinking: { type: thinkingLevel === 'none' ? 'disabled' : 'enabled' },
     ...(thinkingLevel === 'none' ? {} : { reasoning_effort: thinkingLevel }),
     ...(json ? { response_format: { type: 'json_object' } } : {}),
   });
   if (!response.body) throw new AppError(502, 'DeepSeek 没有返回回复。');
+  let usage: { prompt_tokens: number; completion_tokens: number } | undefined;
   let ended = false,
     finish = '',
     length = 0,
@@ -203,9 +206,11 @@ export async function* deepseekReply(
     }
     const chunk = JSON.parse(data) as {
       error?: unknown;
+      usage?: { prompt_tokens: number; completion_tokens: number };
       choices?: { delta?: { content?: string; reasoning_content?: string }; finish_reason?: string }[];
     };
     if (chunk.error) throw new AppError(502, 'DeepSeek 生成失败，请稍后重试。');
+    if (chunk.usage) usage = chunk.usage;
     const choice = chunk.choices?.[0];
     if (choice?.finish_reason) finish = choice.finish_reason;
     const reasoning = choice?.delta?.reasoning_content;
@@ -222,6 +227,10 @@ export async function* deepseekReply(
         throw new AppError(502, '回复内容过大，已停止生成，可查看已有内容。');
       yield value;
     }
+  }
+  if (usage && [usage.prompt_tokens, usage.completion_tokens].every(v => Number.isSafeInteger(v) && v >= 0)) {
+    await env.DB.prepare('UPDATE site SET ai_input_tokens=ai_input_tokens+?,ai_output_tokens=ai_output_tokens+? WHERE id=1')
+      .bind(usage.prompt_tokens, usage.completion_tokens).run().catch(() => console.warn('Token accounting failed'));
   }
   if (finish === 'length' && !length && thinkingLevel !== 'none')
     throw new AppError(

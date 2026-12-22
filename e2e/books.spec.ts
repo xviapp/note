@@ -218,10 +218,50 @@ async function epubFixture() {
     <img src="../cover.png" alt="书中插图">
     <img src="https://example.invalid/external.png" alt="">
     <a href="two.xhtml#story">继续阅读</a>
+    ${'<p>书籍可按屏阅读。左右滑动时，在当前章节内逐屏前进，抵达末尾后进入下一章节。</p>'.repeat(55)}
     </body></html>`));
   await zip.add('OPS/two.xhtml', new TextReader('<h1 id="story">第二章</h1><p>第二章的正文。</p>'));
   await zip.add('cover.png', new Uint8ArrayReader(photo));
   return Buffer.from(await zip.close());
+}
+
+async function swipePage(page: Page, area: ReturnType<Page['locator']>, direction: 'left' | 'right') {
+  const bounds = (await area.boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const start = direction === 'left' ? 0.8 : 0.2;
+  const end = 1 - start;
+  const y = Math.round(bounds.y + bounds.height * 0.65);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: Math.round(bounds.x + bounds.width * start), y }],
+    });
+    for (let step = 1; step <= 6; step++) {
+      const x = Math.round(bounds.x + bounds.width * (start + (end - start) * step / 6));
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+}
+
+async function captureColorRange(screenshot: ReturnType<Page['locator']>) {
+  return screenshot.evaluate(async (element) => {
+    const image = element as HTMLImageElement;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 100;
+    canvas.height = 100;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0, 100, 100);
+    const pixels = context.getImageData(5, 5, 90, 50).data;
+    let lowest = 255, highest = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      lowest = Math.min(lowest, pixels[i]);
+      highest = Math.max(highest, pixels[i]);
+    }
+    return highest - lowest;
+  });
 }
 
 for (const format of ['PDF', 'EPUB'] as const) {
@@ -255,11 +295,36 @@ for (const format of ['PDF', 'EPUB'] as const) {
     }
     const normalBounds = (await reader.boundingBox())!;
     const maximize = reader.getByRole('button', { name: '最大化阅读窗口' });
+    let secondScreen: string | null = null;
     if (info.project.name === 'desktop') {
       expect(normalBounds.width).toBeLessThan(page.viewportSize()!.width);
       await maximize.click();
     } else {
       await expect(maximize).toBeHidden();
+      const phoneFull = reader.getByRole('button', { name: '全屏阅读', exact: true });
+      await phoneFull.click();
+      await expect(reader.getByRole('toolbar', { name: `${format} 阅读工具` })).toBeHidden();
+      const area = reader.getByLabel(`${format} 阅读区`);
+      if (format === 'PDF') {
+        await swipePage(page, area, 'left');
+        await expect(area.locator('.pdf-page[data-page="2"]')).toHaveAttribute('aria-busy', 'false');
+        await expect(area.locator('.pdf-page[data-page="1"]')).toHaveCount(0);
+        await swipePage(page, area, 'right');
+        await expect(selected).toBeVisible();
+      } else {
+        await swipePage(page, area, 'left');
+        await expect.poll(() => area.evaluate((el) => Math.round(el.scrollLeft / el.clientWidth))).toBe(1);
+        await expect(area.getByRole('heading', { name: '第二章' })).toHaveCount(0);
+        await reader.getByRole('button', { name: '就当前屏幕问青藜' }).click();
+        const assistant = reader.locator('.assistant-panel');
+        const screenshot = assistant.getByAltText('待发送截图');
+        await expect(screenshot).toBeVisible();
+        expect(await captureColorRange(screenshot)).toBeGreaterThan(35);
+        secondScreen = await screenshot.getAttribute('src');
+        await assistant.getByRole('button', { name: '关闭青藜' }).click();
+        await swipePage(page, area, 'right');
+        await expect.poll(() => area.evaluate((el) => el.scrollLeft)).toBe(0);
+      }
     }
     const fullBounds = (await reader.boundingBox())!;
     expect(fullBounds.width).toBe(page.viewportSize()!.width);
@@ -292,23 +357,8 @@ for (const format of ['PDF', 'EPUB'] as const) {
     await reader.getByRole('button', { name: '就当前屏幕问青藜' }).click();
     const screenshot = assistant.getByAltText('待发送截图');
     await expect(screenshot).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
-    const colorRange = await screenshot.evaluate(async (element) => {
-      const image = element as HTMLImageElement;
-      await image.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = 100;
-      canvas.height = 100;
-      const context = canvas.getContext('2d')!;
-      context.drawImage(image, 0, 0, 100, 100);
-      const pixels = context.getImageData(5, 5, 90, 50).data;
-      let lowest = 255, highest = 0;
-      for (let i = 0; i < pixels.length; i += 4) {
-        lowest = Math.min(lowest, pixels[i]);
-        highest = Math.max(highest, pixels[i]);
-      }
-      return highest - lowest;
-    });
-    expect(colorRange).toBeGreaterThan(35);
+    expect(await captureColorRange(screenshot)).toBeGreaterThan(35);
+    if (secondScreen) expect(await screenshot.getAttribute('src')).not.toBe(secondScreen);
     await assistant.getByRole('textbox', { name: '发给青藜的问题' }).fill('解释这段内容');
     const send = page.waitForRequest((request) =>
       request.method() === 'POST' && request.url().endsWith(`/api/nodes/${book.id}/assistant`));
@@ -321,12 +371,24 @@ for (const format of ['PDF', 'EPUB'] as const) {
     await expect(assistant.getByText('先回答：作者是说个体的生活变差了。')).toBeVisible();
     await assistant.getByRole('button', { name: '关闭青藜' }).click();
 
+    if (info.project.name === 'mobile') {
+      await reader.getByRole('button', { name: '退出全屏阅读' }).click();
+      await expect(reader.getByRole('toolbar', { name: `${format} 阅读工具` })).toBeVisible();
+    }
     if (format === 'PDF') {
       await reader.getByRole('button', { name: '下一页' }).click();
       await expect(reader.getByLabel('PDF 页码')).toHaveValue('2');
     } else {
       await reader.getByRole('link', { name: '继续阅读' }).click();
       await expect(reader.getByRole('heading', { name: '第二章' })).toBeVisible();
+      if (info.project.name === 'mobile') {
+        const area = reader.getByLabel('EPUB 阅读区');
+        await swipePage(page, area, 'right');
+        await expect(reader.getByLabel('EPUB 目录')).toHaveValue('0');
+        await expect.poll(() => area.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+        await swipePage(page, area, 'left');
+        await expect(reader.getByRole('heading', { name: '第二章' })).toBeVisible();
+      }
     }
     if (info.project.name === 'desktop') {
       await reader.getByRole('button', { name: '还原阅读窗口' }).click();
@@ -340,3 +402,125 @@ for (const format of ['PDF', 'EPUB'] as const) {
     else await expect(reader.getByRole('heading', { name: '第二章' })).toBeVisible();
   });
 }
+
+test('imports an HTML collection in order and reads isolated chapters and shared images', async ({ page, baseURL }, info) => {
+  await login(page, baseURL!);
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  await zip.add('book.json', new TextReader(JSON.stringify({
+    version: 1, title: '物理讲义', author: '作者', volumes: [
+      { title: '力学', entry: 'one/index.html', cover: 'shared/photo.png' },
+      { title: '电学', entry: 'two/index.html' },
+    ],
+  })));
+  await zip.add('shared/photo.png', new Uint8ArrayReader(photo));
+  await zip.add('shared/main.css', new TextReader('a { color: rgb(20, 80, 150) }'));
+  await zip.add('one/index.html', new TextReader(`<link rel="stylesheet" href="../shared/main.css">
+    <script>parent.document.title="不应执行"</script>
+    <img src="../shared/photo.png" alt="插图"><img src="https://example.org/test.png">
+    <a href="章节/a.html#formula">第一章</a>`));
+  const paragraphs = '<div class="bi-row"><p style="height:35vh">正文</p></div>'.repeat(50);
+  await zip.add('one/章节/a.html', new TextReader(`<article class="book-article">${paragraphs}
+    <div class="bi-row" id="formula" style="background:rgb(40,120,200)"><p>牛顿定律</p><a href="../../two/">下一卷</a><p style="height:55vh"></p></div>
+    ${paragraphs}</article>`));
+  // An unrelated asset large enough to keep the archive off the small-file path.
+  await zip.add('one/unused.jpg', new Uint8ArrayReader(new Uint8Array(6200000)), { level: 0 });
+  await zip.add('two/index.html', new TextReader('<p>电磁场</p>'));
+  await page.goto('/');
+  await page.getByRole('button', { name: '新建', exact: true }).click();
+  await page.getByRole('button', { name: '导入书籍…' }).click();
+  const form = page.getByRole('dialog', { name: '导入书籍' });
+  await form.locator('input[type=file]').first().setInputFiles({
+    name: 'physics.htmlbook', mimeType: 'application/zip', buffer: Buffer.from(await zip.close()),
+  });
+  await expect(form.locator('li')).toHaveText(['力学', '电学']);
+  for (const theme of ['light', 'dark', 'starry']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await form.screenshot({ path: info.outputPath('import-' + theme + '.png') });
+  }
+  const nodes: NoteNode[] = [];
+  page.on('response', async res => {
+    if (res.url().endsWith('/api/nodes') && res.request().method() === 'POST') nodes.push(await res.json());
+  });
+  await form.getByRole('button', { name: '导入', exact: true }).click();
+  await expect(form).toHaveCount(0, { timeout: 15000 });
+  await expect.poll(() => nodes.map(n => n.title)).toEqual(['物理讲义', '力学', '电学']);
+  expect(nodes.slice(1).map(n => n.parent_id)).toEqual([nodes[0].id, nodes[0].id]);
+  await page.goto('/n/' + nodes[1].id);
+  const ranges: number[] = [];
+  page.on('response', response => {
+    if (response.headers()['content-type'] === 'application/x-htmlbook')
+      ranges.push(Number(response.headers()['content-length']));
+  });
+  const open = page.getByRole('button', { name: '阅读 HTML' });
+  await open.click();
+  const reader = page.locator('.html-reader');
+  const launcher = reader.getByRole('button', { name: '打开青藜', exact: true });
+  const frame = page.frameLocator('iframe.html-book');
+  await expect(launcher).toBeVisible();
+  await expect(page.locator('dialog.book-reader, .html-reader .modal-heading')).toHaveCount(0);
+  const viewport = page.viewportSize()!;
+  await expect.poll(() => reader.locator('iframe').boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+  const button = (await launcher.boundingBox())!;
+  expect(viewport.width - button.x - button.width).toBeLessThanOrEqual(24);
+  expect(viewport.height - button.y - button.height).toBeLessThanOrEqual(24);
+  await expect(frame.getByRole('img', { name: '插图' })).toHaveAttribute('src', /^blob:/);
+  await expect(frame.locator('img[src^="https:"]')).toHaveCount(0);
+  await expect(frame.getByText('第一章')).toHaveCSS('color', 'rgb(20, 80, 150)');
+  await expect(page).not.toHaveTitle('不应执行');
+  expect(ranges.length).toBeGreaterThan(0);
+  expect(ranges.reduce((total, size) => total + size, 0)).toBeLessThan(1_000_000);
+  for (const theme of ['light', 'dark', 'starry']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await page.screenshot({ path: info.outputPath('reader-' + theme + '.png') });
+  }
+  await launcher.click();
+  await expect(reader.getByRole('textbox', { name: '发给青藜的问题' })).toBeVisible();
+  await page.getByRole('button', { name: '关闭青藜' }).click();
+  await frame.getByText('第一章').click();
+  await expect(frame.getByText('牛顿定律')).toBeInViewport();
+  await page.getByRole('button', { name: '退出阅读' }).click();
+  await open.click();
+  await expect(frame.getByText('牛顿定律')).toBeInViewport();
+  const beforeCapture = ranges.length;
+  await launcher.click();
+  await page.getByRole('button', { name: '框选截图' }).click();
+  const preview = page.locator('.live-crop .capture-stage');
+  await expect(preview).toBeVisible();
+  await expect(page.getByAltText('当前阅读区截图')).toHaveCount(0);
+  for (const theme of ['light', 'dark', 'starry']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await page.screenshot({ path: info.outputPath('live-' + theme + '.png') });
+  }
+  const box = (await preview.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.5);
+  await page.mouse.up();
+  await page.getByRole('button', { name: '采用截图' }).click();
+  await expect(page.getByAltText('待发送截图')).toBeVisible();
+  // The row at the restored scroll position must stay in the crop.
+  expect(await page.getByAltText('待发送截图').evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, -image.naturalWidth / 2, -image.naturalHeight / 3);
+    return [...context.getImageData(0, 0, 1, 1).data];
+  }).then(([r,g,b]) => Math.abs(r-40) + Math.abs(g-120) + Math.abs(b-200))).toBeLessThan(10);
+  expect(ranges).toHaveLength(beforeCapture);
+  await page.getByRole('button', { name: '移除截图' }).click();
+  await page.getByRole('button', { name: '关闭青藜' }).click();
+  await frame.getByText('下一卷').click();
+  await expect(page).toHaveURL(new RegExp(nodes[2].id));
+  await open.click();
+  await expect(frame.getByText('电磁场')).toBeVisible();
+  await launcher.click();
+  await page.getByRole('button', { name: '框选截图' }).click();
+  await page.getByRole('button', { name: '选择整个阅读区' }).click();
+  await page.getByRole('button', { name: '采用截图' }).click();
+  await expect(page.getByAltText('待发送截图')).toBeVisible();
+  await page.getByRole('button', { name: '关闭青藜' }).click();
+  await frame.getByText('电磁场').click();
+  await page.keyboard.press('Escape');
+  await expect(reader).toHaveCount(0);
+  await expect(open).toBeVisible();
+});

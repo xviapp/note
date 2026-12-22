@@ -107,7 +107,7 @@ async function askJson(
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(150_000)]);
   let reply = '';
   try {
-    for await (const delta of deepseekReply(apiKey, messages, signal, 8192, true)) reply += delta;
+    for await (const delta of deepseekReply(env, apiKey, messages, signal, 8192, true)) reply += delta;
   } catch (error) {
     if (signal.aborted && !request.signal.aborted)
       throw new AppError(504, '这一批翻译超时，未保存，请重试。');
